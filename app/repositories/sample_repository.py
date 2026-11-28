@@ -145,7 +145,11 @@ class SampleRepository(BaseRepository, ISampleRepository):
         """Lightweight queue query skipping heavy JSON blobs, with optional flywheel sort/pool."""
         use_fw = bool(pool) or sort_by in {"error", "uncertainty", "priority", "correction"}
         if use_fw:
-            from .flywheel_repository import FlywheelRepository
+            from .flywheel_repository import (
+                FlywheelRepository,
+                build_flywheel_order_clause,
+                build_flywheel_pool_clause,
+            )
 
             FlywheelRepository(self.db_path)
 
@@ -160,25 +164,10 @@ class SampleRepository(BaseRepository, ISampleRepository):
                 .replace("is_labeled", "samples.is_labeled")
                 for c in clauses
             ]
-            if pool == "error":
-                clauses.append("samples.is_labeled = 1 AND f.error_score >= 0.35")
-            elif pool == "uncertainty":
-                clauses.append("f.uncertainty_score >= 0.45")
-            elif pool == "correction":
-                clauses.append("f.correction_delta >= 0.05")
-            elif pool == "dagger":
-                clauses.append("f.is_dagger = 1")
-            elif pool == "gold_val":
-                clauses.append("f.is_gold_val = 1")
-            elif pool == "pseudo":
-                clauses.append("f.is_pseudo = 1")
-            order_map = {
-                "error": "COALESCE(f.error_score, -1.0) DESC, samples.image_name ASC",
-                "uncertainty": "COALESCE(f.uncertainty_score, -1.0) DESC, samples.image_name ASC",
-                "priority": "COALESCE(f.priority_score, -1.0) DESC, samples.image_name ASC",
-                "correction": "COALESCE(f.sample_weight, 0.0) DESC, COALESCE(f.correction_delta, 0.0) DESC",
-            }
-            order_sql = order_map.get(sort_by or "", "samples.image_name ASC")
+            pool_sql = build_flywheel_pool_clause(pool, sample_alias="samples", fw_alias="f")
+            if pool_sql:
+                clauses.append(pool_sql)
+            order_sql = build_flywheel_order_clause(sort_by, sample_alias="samples", fw_alias="f")
             query = (
                 "SELECT samples.image_name AS filename, samples.is_labeled, samples.updated_at "
                 "FROM samples LEFT JOIN sample_flywheel f ON f.image_name = samples.image_name"

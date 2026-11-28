@@ -7,6 +7,8 @@ import {
   LANE_STYLES,
 } from '../../theme/tokens';
 import { CanvasSelection, FlywheelItem, LabelState, Project, ToolMode } from '../../types';
+import { FlywheelFlagChips } from '../flywheel/FlywheelBadges';
+import { FLYWHEEL_THRESHOLDS } from '../flywheel/flywheelConfig';
 import { NumericInput } from '../ui/NumericInput';
 
 interface InspectorLayersTabProps {
@@ -103,8 +105,8 @@ export const InspectorLayersTab: React.FC<InspectorLayersTabProps> = ({
   return (
     <>
       {frameFlywheel &&
-        (frameFlywheel.error_score >= 0.35 ||
-          frameFlywheel.uncertainty_score >= 0.45 ||
+        (frameFlywheel.error_score >= FLYWHEEL_THRESHOLDS.ERROR ||
+          frameFlywheel.uncertainty_score >= FLYWHEEL_THRESHOLDS.UNCERTAINTY ||
           frameFlywheel.error_flags.length > 0) && (
           <section className="p-2.5 rounded-lg bg-[#101114] border border-rose-500/35 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5 text-[13px]">
@@ -117,18 +119,7 @@ export const InspectorLayersTab: React.FC<InspectorLayersTabProps> = ({
                 {frameFlywheel.uncertainty_score.toFixed(2)}
               </span>
             </div>
-            {frameFlywheel.error_flags.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {frameFlywheel.error_flags.slice(0, 3).map((flag) => (
-                  <span
-                    key={flag}
-                    className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono text-[13px] text-zinc-300"
-                  >
-                    {flag}
-                  </span>
-                ))}
-              </div>
-            )}
+            <FlywheelFlagChips flags={frameFlywheel.error_flags} max={3} />
           </section>
         )}
 

@@ -10,6 +10,10 @@ import {
   sampleCatmullRomSpline,
 } from '../components/canvas/geometry';
 import { FilmstripBar } from '../components/studio/FilmstripBar';
+import {
+  parseFlywheelPool,
+  parseFlywheelSort,
+} from '../components/flywheel/flywheelConfig';
 import { InspectorPanel } from '../components/studio/InspectorPanel';
 import { ModeDock } from '../components/studio/ModeDock';
 import { SchemaModal } from '../components/studio/SchemaModal';
@@ -99,21 +103,8 @@ export const AnnotatePage: React.FC = () => {
     const cls = searchParams.get('class_id');
     const cmd = searchParams.get('command');
     const traj = searchParams.get('has_traj');
-    const sb = searchParams.get('sort_by');
-    const pl = searchParams.get('pool');
-    const sortBy: StudioFilters['sortBy'] =
-      sb === 'error' || sb === 'uncertainty' || sb === 'priority' || sb === 'correction'
-        ? sb
-        : 'name';
-    const pool: StudioFilters['pool'] =
-      pl === 'error' ||
-      pl === 'uncertainty' ||
-      pl === 'correction' ||
-      pl === 'dagger' ||
-      pl === 'gold_val' ||
-      pl === 'pseudo'
-        ? pl
-        : '';
+    const sortBy = parseFlywheelSort(searchParams.get('sort_by'));
+    const pool = parseFlywheelPool(searchParams.get('pool'));
     return {
       status:
         st === 'labeled' || st === 'unlabeled' || st === 'all'

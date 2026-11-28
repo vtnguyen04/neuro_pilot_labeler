@@ -202,10 +202,17 @@ export interface FlywheelOverview {
   scan_job: FlywheelScanJob;
 }
 
+export interface FlywheelPredSummary {
+  [key: string]: unknown;
+  pred_bboxes?: BBox[];
+  pred_waypoints?: Waypoint[];
+}
+
 export interface FlywheelItem {
   filename: string;
   project_id?: number;
   is_labeled?: boolean;
+  data?: string | Partial<LabelState> | null;
   model_tag?: string;
   error_score: number;
   uncertainty_score: number;
@@ -216,7 +223,7 @@ export interface FlywheelItem {
   is_gold_val: boolean;
   is_pseudo: boolean;
   error_flags: string[];
-  pred_summary: Record<string, number | null>;
+  pred_summary: FlywheelPredSummary;
   has_embedding: boolean;
   scanned_at?: string | null;
 }
@@ -225,6 +232,7 @@ export interface SimilarMatch {
   filename: string;
   similarity: number;
   is_labeled: boolean;
+  data?: string | Partial<LabelState> | null;
   error_score: number;
   uncertainty_score: number;
   is_dagger: boolean;

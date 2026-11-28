@@ -7,6 +7,50 @@ from typing import Any
 
 from .base_repository import BaseRepository
 
+ERROR_SCORE_THRESHOLD = 0.35
+UNCERTAINTY_SCORE_THRESHOLD = 0.45
+CORRECTION_DELTA_THRESHOLD = 0.05
+
+
+def build_flywheel_pool_clause(
+    pool: str | None, sample_alias: str = "samples", fw_alias: str = "f"
+) -> str | None:
+    """Single source of truth for Data Engine pool SQL predicates."""
+    if not pool:
+        return None
+    mapping = {
+        "error": f"{sample_alias}.is_labeled = 1 AND {fw_alias}.error_score >= {ERROR_SCORE_THRESHOLD}",
+        "uncertainty": f"{fw_alias}.uncertainty_score >= {UNCERTAINTY_SCORE_THRESHOLD}",
+        "priority": f"{fw_alias}.image_name IS NOT NULL",
+        "correction": f"{fw_alias}.correction_delta >= {CORRECTION_DELTA_THRESHOLD}",
+        "dagger": f"{fw_alias}.is_dagger = 1",
+        "gold_val": f"{fw_alias}.is_gold_val = 1",
+        "pseudo": f"{fw_alias}.is_pseudo = 1",
+    }
+    return mapping.get(pool)
+
+
+def build_flywheel_order_clause(
+    sort_by: str | None, sample_alias: str = "samples", fw_alias: str = "f"
+) -> str:
+    """Single source of truth for Data Engine queue ordering."""
+    mapping = {
+        "error": f"COALESCE({fw_alias}.error_score, -1.0) DESC, {sample_alias}.image_name ASC",
+        "uncertainty": f"COALESCE({fw_alias}.uncertainty_score, -1.0) DESC, {sample_alias}.image_name ASC",
+        "priority": f"COALESCE({fw_alias}.priority_score, -1.0) DESC, {sample_alias}.image_name ASC",
+        "correction": (
+            f"COALESCE({fw_alias}.sample_weight, 0.0) DESC, "
+            f"COALESCE({fw_alias}.correction_delta, 0.0) DESC, {sample_alias}.image_name ASC"
+        ),
+        "dagger": (
+            f"COALESCE({fw_alias}.sample_weight, 0.0) DESC, "
+            f"COALESCE({fw_alias}.priority_score, 0.0) DESC, {sample_alias}.image_name ASC"
+        ),
+        "gold_val": f"{sample_alias}.image_name ASC",
+        "pseudo": f"COALESCE({fw_alias}.uncertainty_score, 1.0) ASC, {sample_alias}.image_name ASC",
+    }
+    return mapping.get(sort_by or "", f"{sample_alias}.image_name ASC")
+
 
 class FlywheelRepository(BaseRepository):
     def _init_db(self) -> None:
@@ -147,17 +191,17 @@ class FlywheelRepository(BaseRepository):
                 """,
                 (project_id,),
             ).fetchone()
+            err_pred = build_flywheel_pool_clause("error", "s", "f")
+            unc_pred = build_flywheel_pool_clause("uncertainty", "s", "f")
+            cor_pred = build_flywheel_pool_clause("correction", "s", "f")
             fw_agg = conn.execute(
-                """
+                f"""
                 SELECT
                     COUNT(*) AS scanned,
                     COALESCE(SUM(CASE WHEN f.embedding IS NOT NULL THEN 1 ELSE 0 END), 0) AS embedded,
-                    COALESCE(
-                        SUM(CASE WHEN s.is_labeled = 1 AND f.error_score >= 0.35 THEN 1 ELSE 0 END),
-                        0
-                    ) AS suspected_errors,
-                    COALESCE(SUM(CASE WHEN f.uncertainty_score >= 0.45 THEN 1 ELSE 0 END), 0) AS high_uncertainty,
-                    COALESCE(SUM(CASE WHEN f.correction_delta >= 0.05 THEN 1 ELSE 0 END), 0) AS corrected_count,
+                    COALESCE(SUM(CASE WHEN {err_pred} THEN 1 ELSE 0 END), 0) AS suspected_errors,
+                    COALESCE(SUM(CASE WHEN {unc_pred} THEN 1 ELSE 0 END), 0) AS high_uncertainty,
+                    COALESCE(SUM(CASE WHEN {cor_pred} THEN 1 ELSE 0 END), 0) AS corrected_count,
                     COALESCE(SUM(CASE WHEN f.is_dagger = 1 THEN 1 ELSE 0 END), 0) AS dagger_count,
                     COALESCE(SUM(CASE WHEN f.is_gold_val = 1 THEN 1 ELSE 0 END), 0) AS gold_val_count,
                     COALESCE(SUM(CASE WHEN f.is_pseudo = 1 THEN 1 ELSE 0 END), 0) AS pseudo_count,
@@ -199,32 +243,12 @@ class FlywheelRepository(BaseRepository):
         limit: int = 60,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        where_extra = ""
-        order_col = "COALESCE(f.error_score, 0.0) DESC, s.image_name ASC"
-        if mode == "error":
-            where_extra = "AND s.is_labeled = 1 AND f.error_score >= 0.35"
-            order_col = "f.error_score DESC, s.image_name ASC"
-        elif mode == "uncertainty":
-            where_extra = "AND f.uncertainty_score >= 0.45"
-            order_col = "f.uncertainty_score DESC, s.image_name ASC"
-        elif mode == "priority":
-            where_extra = "AND f.image_name IS NOT NULL"
-            order_col = "f.priority_score DESC, s.image_name ASC"
-        elif mode == "correction":
-            where_extra = "AND f.correction_delta >= 0.05"
-            order_col = "f.sample_weight DESC, f.correction_delta DESC"
-        elif mode == "dagger":
-            where_extra = "AND f.is_dagger = 1"
-            order_col = "f.sample_weight DESC, f.priority_score DESC"
-        elif mode == "gold_val":
-            where_extra = "AND f.is_gold_val = 1"
-            order_col = "s.image_name ASC"
-        elif mode == "pseudo":
-            where_extra = "AND f.is_pseudo = 1"
-            order_col = "f.uncertainty_score ASC, s.image_name ASC"
+        pool_sql = build_flywheel_pool_clause(mode, sample_alias="s", fw_alias="f")
+        where_extra = f"AND {pool_sql}" if pool_sql else ""
+        order_col = build_flywheel_order_clause(mode, sample_alias="s", fw_alias="f")
 
         sql = f"""
-            SELECT s.image_name, s.project_id, s.is_labeled,
+            SELECT s.image_name, s.project_id, s.is_labeled, s.data AS label_data,
                    COALESCE(f.model_tag, '') AS model_tag,
                    COALESCE(f.error_score, 0.0) AS error_score,
                    COALESCE(f.uncertainty_score, 0.0) AS uncertainty_score,
@@ -250,6 +274,7 @@ class FlywheelRepository(BaseRepository):
             for row in rows:
                 item = self._row_to_dict(row)
                 item["is_labeled"] = bool(row["is_labeled"])
+                item["data"] = row["label_data"]
                 out.append(item)
             return out
 

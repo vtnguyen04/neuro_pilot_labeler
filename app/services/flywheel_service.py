@@ -204,6 +204,20 @@ class FlywheelService:
                     emb_b64 = pred.get("embedding_b64")
                     emb_bytes = base64.b64decode(emb_b64) if emb_b64 else None
 
+                    compact_wps = [
+                        {"x": round(float(w["x"]), 3), "y": round(float(w["y"]), 3)}
+                        for w in (pred_wps[:: max(1, len(pred_wps) // 9)] if pred_wps else [])
+                    ]
+                    compact_boxes = [
+                        {
+                            "cx": round(float(b["cx"]), 3),
+                            "cy": round(float(b["cy"]), 3),
+                            "w": round(float(b["w"]), 3),
+                            "h": round(float(b["h"]), 3),
+                            "category": int(b.get("category", 0)),
+                        }
+                        for b in pred_boxes[:8]
+                    ]
                     summary = {
                         **err_meta,
                         "mhp_entropy": pred.get("mhp_entropy"),
@@ -211,6 +225,8 @@ class FlywheelService:
                         "laplace_std": pred.get("laplace_std"),
                         "temporal_jitter": round(jitter, 5) if jitter is not None else None,
                         "det_count": len(pred_boxes),
+                        "pred_waypoints": compact_wps,
+                        "pred_bboxes": compact_boxes,
                     }
                     db_rows.append(
                         {
@@ -292,6 +308,7 @@ class FlywheelService:
                     "filename": fn,
                     "similarity": sim,
                     "is_labeled": bool(sample.is_labeled) if sample else False,
+                    "data": sample.label_data.to_json_str() if sample else None,
                     "error_score": meta.get("error_score", 0.0),
                     "uncertainty_score": meta.get("uncertainty_score", 0.0),
                     "is_dagger": meta.get("is_dagger", False),

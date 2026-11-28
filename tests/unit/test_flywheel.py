@@ -204,6 +204,10 @@ def test_flywheel_gold_val_lock_weighted_export_and_pseudo_label(tmp_path: Path,
     overview = fw_repo.get_project_overview(pid)
     assert len(err_pool) == overview["suspected_errors"]
     assert len(unc_pool) == overview["high_uncertainty"]
+    ranked_err = fw_repo.list_ranked_queue(pid, mode="error")
+    assert len(ranked_err) == 1
+    assert ranked_err[0]["filename"] == "f_001.jpg"
+    assert ranked_err[0]["data"] and "waypoints" in ranked_err[0]["data"]
 
     # Export version -> verify 100% Gold Val pinned in val/ (0 in train/) + sample_weights.json written!
     pub = VersionService(v_repo, s_repo, p_repo, _LocalStorage()).publish_version(

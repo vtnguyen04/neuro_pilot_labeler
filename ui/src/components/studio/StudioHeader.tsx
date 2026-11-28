@@ -16,6 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  FLYWHEEL_QUEUE_TABS,
+  FlywheelPool,
+  FlywheelSort,
+  STUDIO_SORT_OPTIONS,
+} from '../flywheel/flywheelConfig';
 import { Kbd } from '../ui/Kbd';
 
 export interface StudioFilters {
@@ -23,8 +29,8 @@ export interface StudioFilters {
   classId: number | null;
   command: number | null;
   hasTrajectory: boolean | null;
-  sortBy: 'name' | 'error' | 'uncertainty' | 'priority' | 'correction';
-  pool: '' | 'error' | 'uncertainty' | 'correction' | 'dagger' | 'gold_val' | 'pseudo';
+  sortBy: FlywheelSort;
+  pool: FlywheelPool;
 }
 
 interface StudioHeaderProps {
@@ -307,11 +313,11 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     }}
                     className="studio-input w-full py-1.5 text-[13px]"
                   >
-                    <option value="name">Filename (A → Z)</option>
-                    <option value="error">Suspected Label Errors ↓</option>
-                    <option value="uncertainty">Active Uncertainty ↓</option>
-                    <option value="priority">Smart Priority ↓</option>
-                    <option value="correction">Highest Weight / Edits ↓</option>
+                    {STUDIO_SORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -329,12 +335,11 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     className="studio-input w-full py-1.5 text-[13px]"
                   >
                     <option value="">All Frames (No Pool Filter)</option>
-                    <option value="error">Suspected Label Errors (≥ 0.35)</option>
-                    <option value="uncertainty">High Uncertainty (≥ 0.45)</option>
-                    <option value="correction">Correction Weighted Edits</option>
-                    <option value="dagger">DAgger Recovery</option>
-                    <option value="gold_val">Frozen Gold Val</option>
-                    <option value="pseudo">Teacher Pseudo-Labels</option>
+                    {FLYWHEEL_QUEUE_TABS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.poolLabel}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
