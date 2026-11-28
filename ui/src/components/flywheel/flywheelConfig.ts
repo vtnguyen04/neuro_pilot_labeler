@@ -1,6 +1,6 @@
 import { Activity, AlertTriangle, Lock, Scale, ShieldAlert, Sparkles } from 'lucide-react';
 import React from 'react';
-import { FlywheelMode } from '../../types';
+import { FlywheelMode, FlywheelOverview } from '../../types';
 
 export const FLYWHEEL_THRESHOLDS = {
   ERROR: 0.35,
@@ -99,5 +99,36 @@ export function buildFlywheelStudioUrl(
   if (filename) q.set('file', filename);
   if (POOL_SET.has(mode)) q.set('pool', mode);
   if (SORT_SET.has(mode)) q.set('sort_by', mode);
+  return `/annotate/${projectId}?${q.toString()}`;
+}
+
+export function getOverviewTabCount(
+  overview: FlywheelOverview | null,
+  idKey: FlywheelMode
+): number {
+  if (!overview) return 0;
+  if (idKey === 'error') return overview.suspected_errors;
+  if (idKey === 'uncertainty') return overview.high_uncertainty;
+  if (idKey === 'correction') return overview.corrected_count;
+  if (idKey === 'dagger') return overview.dagger_count;
+  if (idKey === 'gold_val') return overview.gold_val_count;
+  if (idKey === 'pseudo') return overview.pseudo_count;
+  return overview.scanned_samples;
+}
+
+export function buildSimilarSliceStudioUrl(
+  projectId: number,
+  seedFilename: string,
+  topK: number,
+  minSim: number,
+  filename?: string
+): string {
+  const q = new URLSearchParams();
+  q.set('status', 'all');
+  q.set('from', 'flywheel');
+  q.set('similar', seedFilename);
+  q.set('top_k', String(topK));
+  if (minSim > 0) q.set('min_sim', minSim.toFixed(2));
+  if (filename) q.set('file', filename);
   return `/annotate/${projectId}?${q.toString()}`;
 }

@@ -316,8 +316,21 @@ class FlywheelService:
                     "error_flags": meta.get("error_flags", []),
                 }
             )
+        seed_sample = self.sample_repo.get_sample(filename)
+        seed_meta = self.fw_repo.get_sample_meta(filename) or {}
         return {
             "seed_filename": filename,
+            "seed": {
+                "filename": filename,
+                "similarity": 1.0,
+                "is_labeled": bool(seed_sample.is_labeled) if seed_sample else False,
+                "data": seed_sample.label_data.to_json_str() if seed_sample else None,
+                "error_score": seed_meta.get("error_score", 0.0),
+                "uncertainty_score": seed_meta.get("uncertainty_score", 0.0),
+                "is_dagger": seed_meta.get("is_dagger", False),
+                "is_gold_val": seed_meta.get("is_gold_val", False),
+                "error_flags": seed_meta.get("error_flags", []),
+            },
             "total_indexed": len(candidates),
             "matches": results,
         }

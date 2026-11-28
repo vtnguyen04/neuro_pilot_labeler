@@ -83,8 +83,15 @@ export const AnnotatePage: React.FC = () => {
   const initialFile = initialFileRef.current;
   const cameFromFlywheel = searchParams.get('from') === 'flywheel';
   const backPoolParam = searchParams.get('pool');
+  const similarSeed = searchParams.get('similar');
+  const similarTopK = Math.max(1, Math.min(200, parseInt(searchParams.get('top_k') || '50', 10) || 50));
+  const similarMinSim = Math.max(0, Math.min(1, parseFloat(searchParams.get('min_sim') || '0') || 0));
   const backPath = cameFromFlywheel
-    ? `/flywheel/${projectId}${backPoolParam ? `?mode=${encodeURIComponent(backPoolParam)}` : ''}`
+    ? similarSeed
+      ? `/flywheel/${projectId}?similar=${encodeURIComponent(similarSeed)}&top_k=${similarTopK}${
+          similarMinSim > 0 ? `&min_sim=${similarMinSim.toFixed(2)}` : ''
+        }`
+      : `/flywheel/${projectId}${backPoolParam ? `?mode=${encodeURIComponent(backPoolParam)}` : ''}`
     : `/dataset/${projectId}`;
 
   const [project, setProject] = useState<Project | null>(null);
@@ -264,11 +271,42 @@ export const AnnotatePage: React.FC = () => {
     loadProject();
   }, [loadProject]);
 
-  // Load lightweight summary queue with AbortController (fast <25ms even for 10k+ frames)
+  // Load lightweight summary queue (or 256-D visual similarity slice when ?similar= is set)
   useEffect(() => {
     if (!Number.isFinite(projectId)) return;
     const ac = new AbortController();
     setSamplesLoaded(false);
+
+    if (similarSeed) {
+      API.flywheel
+        .similar(projectId, similarSeed, similarTopK, true, null, ac.signal)
+        .then((res) => {
+          if (ac.signal.aborted) return;
+          const matches = res.matches.filter((m) => m.similarity >= similarMinSim);
+          const ordered = [
+            { filename: res.seed_filename, is_labeled: res.seed?.is_labeled ?? true },
+            ...matches.map((m) => ({ filename: m.filename, is_labeled: m.is_labeled })),
+          ];
+          const list = ordered.filter((item) =>
+            filters.status === 'all'
+              ? true
+              : filters.status === 'labeled'
+                ? item.is_labeled
+                : !item.is_labeled
+          );
+          initialAutoFallbackDone.current = true;
+          samplesRef.current = list;
+          setSamples(list);
+          setSamplesLoaded(true);
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setSamplesLoaded(true);
+          toast(err instanceof Error ? err.message : 'Failed to load similarity slice', 'error');
+        });
+      return () => ac.abort();
+    }
+
     API.labels
       .list(
         {
@@ -310,7 +348,7 @@ export const AnnotatePage: React.FC = () => {
         toast(err instanceof Error ? err.message : 'Failed to load samples', 'error');
       });
     return () => ac.abort();
-  }, [projectId, filters, toast]);
+  }, [projectId, filters, similarSeed, similarTopK, similarMinSim, toast]);
 
   const cacheLabel = useCallback((filename: string, state: LabelState) => {
     const cache = labelCacheRef.current;
@@ -612,16 +650,18 @@ export const AnnotatePage: React.FC = () => {
     if (!selectedFilename || currentIndex <= 0) return;
     const prevFile = samples[currentIndex - 1].filename;
     try {
-      const merged = await API.labels.propagate(selectedFilename, prevFile);
+      const merged = await API.labels.propagate(selectedFilename, prevFile, true);
       if (selectedFilenameRef.current !== selectedFilename) return;
       handleUpdate({
         bboxes: merged.bboxes || [],
         polylines: merged.polylines || [],
         polygons: merged.polygons || [],
+        waypoints: merged.waypoints || [],
+        control_points: merged.control_points || [],
         command: merged.command ?? labelDataRef.current.command,
         scene_attributes: { ...DEFAULT_SCENE_ATTRIBUTES, ...(merged.scene_attributes || {}) },
       });
-      toast('Copied annotations from previous frame', 'success');
+      toast('Copied annotations & path from previous frame', 'success');
     } catch (err) {
       toast(`Copy failed: ${err instanceof Error ? err.message : 'Error'}`, 'error');
     }

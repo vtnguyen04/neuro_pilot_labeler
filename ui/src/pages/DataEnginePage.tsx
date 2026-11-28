@@ -4,7 +4,9 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { API } from '../api';
 import {
   buildFlywheelStudioUrl,
+  buildSimilarSliceStudioUrl,
   FLYWHEEL_QUEUE_TABS,
+  getOverviewTabCount,
   parseFlywheelMode,
 } from '../components/flywheel/flywheelConfig';
 import { FlywheelQueueCard } from '../components/flywheel/FlywheelQueueCard';
@@ -44,6 +46,14 @@ export const DataEnginePage: React.FC = () => {
 
   const [similarResult, setSimilarResult] = useState<SimilarSearchResponse | null>(null);
   const [miningSimilar, setMiningSimilar] = useState(false);
+  const [similarTopK, setSimilarTopK] = useState<number>(() => {
+    const raw = parseInt(searchParams.get('top_k') || '50', 10);
+    return [24, 50, 100, 200].includes(raw) ? raw : 50;
+  });
+  const [similarMinSim, setSimilarMinSim] = useState<number>(() => {
+    const raw = parseFloat(searchParams.get('min_sim') || '0');
+    return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 0;
+  });
 
   const loadOverview = useCallback(async () => {
     if (!Number.isFinite(projectId)) return;
@@ -103,14 +113,15 @@ export const DataEnginePage: React.FC = () => {
   }, [scanRunning, projectId, loadQueue, toast]);
 
   const handleMineSimilar = useCallback(
-    async (filename: string) => {
+    async (filename: string, kOverride?: number) => {
       if (!Number.isFinite(projectId)) return;
+      const k = kOverride ?? similarTopK;
       setMiningSimilar(true);
       try {
         const res = await API.flywheel.similar(
           projectId,
           filename,
-          24,
+          k,
           true,
           ckptPath.trim() || null
         );
@@ -121,7 +132,7 @@ export const DataEnginePage: React.FC = () => {
         setMiningSimilar(false);
       }
     },
-    [projectId, ckptPath, toast]
+    [projectId, ckptPath, similarTopK, toast]
   );
 
   const similarParam = searchParams.get('similar');
@@ -198,9 +209,8 @@ export const DataEnginePage: React.FC = () => {
     }
   };
 
-  const handleTagSliceDagger = async () => {
-    if (!similarResult || !Number.isFinite(projectId)) return;
-    const files = [similarResult.seed_filename, ...similarResult.matches.map((m) => m.filename)];
+  const handleTagSliceDagger = async (files: string[]) => {
+    if (!files.length || !Number.isFinite(projectId)) return;
     try {
       const res = await API.flywheel.bulkDagger(projectId, files, true, 2.5);
       toast(`Tagged ${res.updated} slice frames as DAgger Recovery (2.5×).`, 'success');
@@ -215,16 +225,7 @@ export const DataEnginePage: React.FC = () => {
       ? Math.min(100, Math.round((overview.scan_job.processed / overview.scan_job.total) * 100))
       : 0;
 
-  const tabCount = (idKey: FlywheelMode): number => {
-    if (!overview) return 0;
-    if (idKey === 'error') return overview.suspected_errors;
-    if (idKey === 'uncertainty') return overview.high_uncertainty;
-    if (idKey === 'correction') return overview.corrected_count;
-    if (idKey === 'dagger') return overview.dagger_count;
-    if (idKey === 'gold_val') return overview.gold_val_count;
-    if (idKey === 'pseudo') return overview.pseudo_count;
-    return overview.scanned_samples;
-  };
+  const tabCount = (idKey: FlywheelMode): number => getOverviewTabCount(overview, idKey);
 
   const openStudio = (filename?: string) =>
     navigate(buildFlywheelStudioUrl(projectId, mode, filename));
@@ -409,17 +410,33 @@ export const DataEnginePage: React.FC = () => {
         <SimilarSlicePanel
           mining={miningSimilar}
           result={similarResult}
-          onTagSliceDagger={handleTagSliceDagger}
-          onOpenSample={(fn) =>
+          topK={similarTopK}
+          minSim={similarMinSim}
+          onChangeTopK={(k) => {
+            setSimilarTopK(k);
+            if (similarResult?.seed_filename) void handleMineSimilar(similarResult.seed_filename, k);
+          }}
+          onChangeMinSim={setSimilarMinSim}
+          onOpenSlice={(fn) => {
+            if (!similarResult) return;
             navigate(
-              `/annotate/${projectId}?status=all&from=flywheel&file=${encodeURIComponent(fn)}`
-            )
-          }
+              buildSimilarSliceStudioUrl(
+                projectId,
+                similarResult.seed_filename,
+                similarTopK,
+                similarMinSim,
+                fn
+              )
+            );
+          }}
+          onTagSliceDagger={handleTagSliceDagger}
           onClose={() => {
             setSimilarResult(null);
             setSearchParams((prev) => {
               const p = new URLSearchParams(prev);
               p.delete('similar');
+              p.delete('top_k');
+              p.delete('min_sim');
               return p;
             });
           }}

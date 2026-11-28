@@ -229,10 +229,13 @@ export const API = {
           body: JSON.stringify(data),
         }
       ),
-    propagate: (filename: string, sourceFilename: string) =>
+    propagate: (filename: string, sourceFilename: string, includeTrajectory = true) =>
       fetchJSON<LabelState & { status: string }>(`/labels/${encodeURIComponent(filename)}/propagate`, {
         method: 'POST',
-        body: JSON.stringify({ source_filename: sourceFilename }),
+        body: JSON.stringify({
+          source_filename: sourceFilename,
+          include_trajectory: includeTrajectory,
+        }),
       }),
     delete: (filename: string) =>
       fetchJSON<{ status: string; physical_file_removed?: boolean }>(
@@ -320,7 +323,8 @@ export const API = {
       filename: string,
       topK = 24,
       includeUnlabeled = true,
-      checkpointPath?: string | null
+      checkpointPath?: string | null,
+      signal?: AbortSignal
     ) => {
       const q = new URLSearchParams({
         top_k: String(topK),
@@ -328,7 +332,8 @@ export const API = {
       });
       if (checkpointPath?.trim()) q.set('checkpoint_path', checkpointPath.trim());
       return fetchJSON<SimilarSearchResponse>(
-        `/flywheel/${projectId}/similar/${encodeURIComponent(filename)}?${q.toString()}`
+        `/flywheel/${projectId}/similar/${encodeURIComponent(filename)}?${q.toString()}`,
+        { signal }
       );
     },
     pseudoLabel: (

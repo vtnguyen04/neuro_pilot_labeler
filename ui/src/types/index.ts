@@ -242,6 +242,7 @@ export interface SimilarMatch {
 
 export interface SimilarSearchResponse {
   seed_filename: string;
+  seed?: SimilarMatch;
   total_indexed: number;
   matches: SimilarMatch[];
 }
