@@ -118,7 +118,8 @@ def list_visual_similarity_clusters(
     sim_threshold: float = Query(default=0.85, ge=0.5, le=0.99),
     min_cluster_size: int = Query(default=3, ge=2, le=100),
     sort_by: str = Query(default="inconsistency"),
-    limit: int = Query(default=40, ge=1, le=200),
+    limit: int = Query(default=40, ge=0, le=1000),
+    offset: int = Query(default=0, ge=0),
     fw_repo: FlywheelRepository = Depends(get_flywheel_repo),
     sample_repo: SampleRepository = Depends(get_sample_repo),
     project_repo: ProjectRepository = Depends(get_project_repo),
@@ -132,6 +133,7 @@ def list_visual_similarity_clusters(
         min_cluster_size=min_cluster_size,
         sort_by=sort_by,
         limit=limit,
+        offset=offset,
     )
 
 
@@ -139,8 +141,10 @@ def list_visual_similarity_clusters(
 def mine_similar_failures(
     project_id: int,
     filename: str,
-    top_k: int = Query(default=24, ge=1, le=200),
+    top_k: int = Query(default=0, ge=0, le=50000),
+    min_sim: float = Query(default=0.0, ge=0.0, le=0.99),
     include_unlabeled: bool = True,
+    include_data: bool = True,
     checkpoint_path: str | None = None,
     svc: FlywheelService = Depends(get_flywheel_service),
 ):
@@ -151,6 +155,8 @@ def mine_similar_failures(
             top_k=top_k,
             include_unlabeled=include_unlabeled,
             checkpoint_path=checkpoint_path,
+            min_sim=min_sim,
+            include_data=include_data,
         )
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

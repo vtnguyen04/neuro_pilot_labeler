@@ -85,7 +85,9 @@ export const AnnotatePage: React.FC = () => {
   const backPoolParam = searchParams.get('pool');
   const returnModeParam = searchParams.get('return_mode');
   const similarSeed = searchParams.get('similar');
-  const similarTopK = Math.max(1, Math.min(200, parseInt(searchParams.get('top_k') || '50', 10) || 50));
+  const rawTopK = searchParams.get('top_k');
+  const parsedTopK = rawTopK !== null ? parseInt(rawTopK, 10) : 0;
+  const similarTopK = Number.isFinite(parsedTopK) && parsedTopK >= 0 ? parsedTopK : 0;
   const similarMinSim = Math.max(0, Math.min(1, parseFloat(searchParams.get('min_sim') || '0') || 0));
   const backPath = cameFromFlywheel
     ? returnModeParam
@@ -282,7 +284,7 @@ export const AnnotatePage: React.FC = () => {
 
     if (similarSeed) {
       API.flywheel
-        .similar(projectId, similarSeed, similarTopK, true, null, ac.signal)
+        .similar(projectId, similarSeed, similarTopK, true, null, ac.signal, similarMinSim, false)
         .then((res) => {
           if (ac.signal.aborted) return;
           const matches = res.matches.filter((m) => m.similarity >= similarMinSim);

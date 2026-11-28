@@ -322,14 +322,18 @@ export const API = {
     similar: (
       projectId: number,
       filename: string,
-      topK = 24,
+      topK = 0,
       includeUnlabeled = true,
       checkpointPath?: string | null,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      minSim = 0,
+      includeData = true
     ) => {
       const q = new URLSearchParams({
         top_k: String(topK),
+        min_sim: String(minSim),
         include_unlabeled: String(includeUnlabeled),
+        include_data: String(includeData),
       });
       if (checkpointPath?.trim()) q.set('checkpoint_path', checkpointPath.trim());
       return fetchJSON<SimilarSearchResponse>(
@@ -344,6 +348,7 @@ export const API = {
         min_cluster_size?: number;
         sort_by?: 'inconsistency' | 'size';
         limit?: number;
+        offset?: number;
       },
       signal?: AbortSignal
     ) => {
@@ -352,6 +357,7 @@ export const API = {
         min_cluster_size: String(opts?.min_cluster_size ?? 3),
         sort_by: opts?.sort_by ?? 'inconsistency',
         limit: String(opts?.limit ?? 40),
+        offset: String(opts?.offset ?? 0),
       });
       return fetchJSON<SimilarClustersResponse>(
         `/flywheel/${projectId}/clusters?${q.toString()}`,

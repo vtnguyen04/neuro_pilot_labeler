@@ -262,11 +262,13 @@ class FlywheelService:
         self,
         project_id: int,
         filename: str,
-        top_k: int = 24,
+        top_k: int = 0,
         include_unlabeled: bool = True,
         checkpoint_path: str | None = None,
+        min_sim: float = 0.0,
+        include_data: bool = True,
     ) -> dict[str, Any]:
-        """Technique #5: Fast 256-D cosine similarity failure-slice mining."""
+        """Technique #5: Fast 256-D cosine similarity failure-slice mining (supports unlimited)."""
         query_emb = self.fw_repo.get_embedding(filename)
         if query_emb is None:
             sample = self.sample_repo.get_sample(filename)
@@ -298,39 +300,23 @@ class FlywheelService:
         candidates = self.fw_repo.get_project_embeddings(
             project_id, include_unlabeled=include_unlabeled
         )
-        ranked = cosine_top_k(query_emb, candidates, top_k=top_k, exclude_filename=filename)
-        results: list[dict[str, Any]] = []
-        for fn, sim in ranked:
-            meta = self.fw_repo.get_sample_meta(fn) or {}
-            sample = self.sample_repo.get_sample(fn)
-            results.append(
-                {
-                    "filename": fn,
-                    "similarity": sim,
-                    "is_labeled": bool(sample.is_labeled) if sample else False,
-                    "data": sample.label_data.to_json_str() if sample else None,
-                    "error_score": meta.get("error_score", 0.0),
-                    "uncertainty_score": meta.get("uncertainty_score", 0.0),
-                    "is_dagger": meta.get("is_dagger", False),
-                    "is_gold_val": meta.get("is_gold_val", False),
-                    "error_flags": meta.get("error_flags", []),
-                }
-            )
-        seed_sample = self.sample_repo.get_sample(filename)
-        seed_meta = self.fw_repo.get_sample_meta(filename) or {}
+        ranked = cosine_top_k(
+            query_emb,
+            candidates,
+            top_k=top_k if top_k > 0 else None,
+            exclude_filename=filename,
+            min_sim=min_sim,
+        )
+        all_names = [filename] + [fn for fn, _ in ranked]
+        detail_map = self.fw_repo.get_batch_sample_details(all_names, include_data=include_data)
+        results = [
+            {"filename": fn, "similarity": sim, **detail_map.get(fn, {"is_labeled": False})}
+            for fn, sim in ranked
+        ]
+        seed_detail = detail_map.get(filename, {"is_labeled": False})
         return {
             "seed_filename": filename,
-            "seed": {
-                "filename": filename,
-                "similarity": 1.0,
-                "is_labeled": bool(seed_sample.is_labeled) if seed_sample else False,
-                "data": seed_sample.label_data.to_json_str() if seed_sample else None,
-                "error_score": seed_meta.get("error_score", 0.0),
-                "uncertainty_score": seed_meta.get("uncertainty_score", 0.0),
-                "is_dagger": seed_meta.get("is_dagger", False),
-                "is_gold_val": seed_meta.get("is_gold_val", False),
-                "error_flags": seed_meta.get("error_flags", []),
-            },
+            "seed": {"filename": filename, "similarity": 1.0, **seed_detail},
             "total_indexed": len(candidates),
             "matches": results,
         }

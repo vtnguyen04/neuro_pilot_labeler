@@ -14,8 +14,9 @@ interface SimilarClustersViewProps {
   onChangeMinClusterSize: (v: number) => void;
   onChangeSortBy: (v: 'inconsistency' | 'size') => void;
   onOpenCluster: (cluster: SimilarCluster, filename?: string) => void;
-  onInspectSeed: (seedFilename: string, size: number) => void;
+  onInspectSeed: (seedFilename: string) => void;
   onTagClusterDagger: (filenames: string[]) => void;
+  onLoadMore: () => void;
 }
 
 export const SimilarClustersView: React.FC<SimilarClustersViewProps> = ({
@@ -30,6 +31,7 @@ export const SimilarClustersView: React.FC<SimilarClustersViewProps> = ({
   onOpenCluster,
   onInspectSeed,
   onTagClusterDagger,
+  onLoadMore,
 }) => (
   <section className="space-y-3">
     <div className="studio-card p-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
@@ -127,7 +129,7 @@ export const SimilarClustersView: React.FC<SimilarClustersViewProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onInspectSeed(cl.seed_filename, cl.size)}
+                    onClick={() => onInspectSeed(cl.seed_filename)}
                     className="btn-secondary py-1"
                   >
                     <Radar className="w-3.5 h-3.5 text-blue-400" />
@@ -184,6 +186,20 @@ export const SimilarClustersView: React.FC<SimilarClustersViewProps> = ({
             </div>
           );
         })}
+        {data.clusters.length < data.total_clusters && (
+          <div className="flex justify-center pt-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={onLoadMore}
+              className="btn-secondary px-5 py-2"
+            >
+              {loading
+                ? 'Loading more clusters...'
+                : `Load More Clusters (${data.clusters.length} / ${data.total_clusters})`}
+            </button>
+          </div>
+        )}
       </div>
     )}
   </section>

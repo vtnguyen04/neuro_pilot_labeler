@@ -687,7 +687,7 @@ export const DatasetPage: React.FC = () => {
                         onClick={(e) => {
                           e.stopPropagation();
                           navigate(
-                            `/flywheel/${projectId}?similar=${encodeURIComponent(s.filename)}&top_k=50`
+                            `/flywheel/${projectId}?similar=${encodeURIComponent(s.filename)}&top_k=0&min_sim=0.80`
                           );
                         }}
                         className="p-1 rounded text-zinc-500 hover:text-blue-300 hover:bg-blue-500/15 shrink-0 transition-colors"

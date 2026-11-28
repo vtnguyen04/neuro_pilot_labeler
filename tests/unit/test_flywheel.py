@@ -329,3 +329,6 @@ def test_visual_clusters_detect_inconsistent_labels(tmp_path: Path, monkeypatch)
     resp = client.get(f"/api/v1/flywheel/{pid}/clusters?sim_threshold=0.85&min_cluster_size=3")
     assert resp.status_code == 200
     assert resp.json()["total_clusters"] == 2
+    sim_all = client.get(f"/api/v1/flywheel/{pid}/similar/a_0.jpg?top_k=0&min_sim=0.85")
+    assert sim_all.status_code == 200
+    assert len(sim_all.json()["matches"]) == 3

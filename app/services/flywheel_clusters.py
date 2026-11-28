@@ -192,6 +192,7 @@ def build_project_clusters(
     min_cluster_size: int = 3,
     sort_by: str = "inconsistency",
     limit: int = 40,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """Cluster all embedded frames in a project and rank by GT label inconsistency."""
     embeddings = fw_repo.get_project_embeddings(project_id, include_unlabeled=True)
@@ -287,5 +288,5 @@ def build_project_clusters(
         "clustered_frames": clustered_frames,
         "inconsistent_clusters": inconsistent_cnt,
         "sim_threshold": sim_threshold,
-        "clusters": scored[:limit],
+        "clusters": scored[offset : offset + limit] if limit > 0 else scored[offset:],
     }

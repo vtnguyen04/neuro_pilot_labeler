@@ -271,10 +271,14 @@ def pack_embedding(vec: np.ndarray) -> bytes:
 def cosine_top_k(
     query_bytes: bytes,
     candidates: list[tuple[str, bytes]],
-    top_k: int = 36,
+    top_k: int | None = 36,
     exclude_filename: str | None = None,
+    min_sim: float = 0.0,
 ) -> list[tuple[str, float]]:
-    """Fast vectorized cosine similarity ranking over packed float16 embeddings."""
+    """Fast vectorized cosine similarity ranking over packed float16 embeddings.
+
+    When ``top_k`` is ``None`` or ``<= 0``, returns all candidates meeting ``min_sim``.
+    """
     if not query_bytes or not candidates:
         return []
     q = np.frombuffer(query_bytes, dtype=np.float16).astype(np.float32)
@@ -299,10 +303,14 @@ def cosine_top_k(
 
     mat = np.asarray(rows, dtype=np.float32)
     sims = mat @ q
-    k = min(top_k, len(names))
-    if k < len(names):
-        idx = np.argpartition(sims, -k)[-k:]
-        idx = idx[np.argsort(sims[idx])[::-1]]
+    if min_sim > 0.0:
+        keep = np.flatnonzero(sims >= min_sim)
+        if keep.size == 0:
+            return []
+        order = keep[np.argsort(sims[keep])[::-1]]
     else:
-        idx = np.argsort(sims)[::-1]
-    return [(names[int(i)], round(float(sims[int(i)]), 4)) for i in idx]
+        order = np.argsort(sims)[::-1]
+
+    if top_k is not None and top_k > 0 and order.size > top_k:
+        order = order[:top_k]
+    return [(names[int(i)], round(float(sims[int(i)]), 4)) for i in order]

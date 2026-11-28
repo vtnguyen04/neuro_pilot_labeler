@@ -55,12 +55,16 @@ export const DataEnginePage: React.FC = () => {
   const [similarResult, setSimilarResult] = useState<SimilarSearchResponse | null>(null);
   const [miningSimilar, setMiningSimilar] = useState(false);
   const [similarTopK, setSimilarTopK] = useState<number>(() => {
-    const raw = parseInt(searchParams.get('top_k') || '50', 10);
-    return [24, 50, 100, 200].includes(raw) ? raw : 50;
+    const raw = searchParams.get('top_k');
+    if (raw === null) return 0;
+    const parsed = parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   });
   const [similarMinSim, setSimilarMinSim] = useState<number>(() => {
-    const raw = parseFloat(searchParams.get('min_sim') || '0');
-    return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 0;
+    const raw = searchParams.get('min_sim');
+    if (raw === null) return 0.8;
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0.8;
   });
 
   const loadOverview = useCallback(async () => {
@@ -89,31 +93,36 @@ export const DataEnginePage: React.FC = () => {
     [projectId, mode, toast]
   );
 
-  const loadClusters = useCallback(async () => {
-    if (!Number.isFinite(projectId) || mode !== 'similar') return;
-    setLoadingClusters(true);
-    try {
-      setClustersData(
-        await API.flywheel.clusters(projectId, {
+  const loadClusters = useCallback(
+    async (offset = 0, append = false) => {
+      if (!Number.isFinite(projectId) || mode !== 'similar') return;
+      setLoadingClusters(true);
+      try {
+        const res = await API.flywheel.clusters(projectId, {
           sim_threshold: clusterSim,
           min_cluster_size: clusterMinSize,
           sort_by: clusterSort,
           limit: 40,
-        })
-      );
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to cluster similar scenes', 'error');
-    } finally {
-      setLoadingClusters(false);
-    }
-  }, [projectId, mode, clusterSim, clusterMinSize, clusterSort, toast]);
+          offset,
+        });
+        setClustersData((prev) =>
+          append && prev ? { ...res, clusters: [...prev.clusters, ...res.clusters] } : res
+        );
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Failed to cluster similar scenes', 'error');
+      } finally {
+        setLoadingClusters(false);
+      }
+    },
+    [projectId, mode, clusterSim, clusterMinSize, clusterSort, toast]
+  );
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
 
   useEffect(() => {
-    if (mode === 'similar') void loadClusters();
+    if (mode === 'similar') void loadClusters(0, false);
     else void loadQueue(0, false);
   }, [mode, loadQueue, loadClusters]);
 
@@ -142,7 +151,7 @@ export const DataEnginePage: React.FC = () => {
   }, [scanRunning, projectId, mode, loadQueue, loadClusters, toast]);
 
   const handleMineSimilar = useCallback(
-    async (filename: string, kOverride?: number) => {
+    async (filename: string, kOverride?: number, minSimOverride?: number) => {
       if (!Number.isFinite(projectId)) return;
       setMiningSimilar(true);
       try {
@@ -151,7 +160,10 @@ export const DataEnginePage: React.FC = () => {
           filename,
           kOverride ?? similarTopK,
           true,
-          ckptPath.trim() || null
+          ckptPath.trim() || null,
+          undefined,
+          minSimOverride ?? similarMinSim,
+          true
         );
         setSimilarResult(res);
       } catch (err) {
@@ -160,7 +172,7 @@ export const DataEnginePage: React.FC = () => {
         setMiningSimilar(false);
       }
     },
-    [projectId, ckptPath, similarTopK, toast]
+    [projectId, ckptPath, similarTopK, similarMinSim, toast]
   );
 
   const similarParam = searchParams.get('similar');
@@ -263,7 +275,7 @@ export const DataEnginePage: React.FC = () => {
         buildSimilarSliceStudioUrl(
           projectId,
           top.seed_filename,
-          Math.min(200, Math.max(top.size, 50)),
+          0,
           clusterSim,
           top.seed_filename,
           'similar'
@@ -339,9 +351,16 @@ export const DataEnginePage: React.FC = () => {
           minSim={similarMinSim}
           onChangeTopK={(k) => {
             setSimilarTopK(k);
-            if (similarResult?.seed_filename) void handleMineSimilar(similarResult.seed_filename, k);
+            if (similarResult?.seed_filename) {
+              void handleMineSimilar(similarResult.seed_filename, k, similarMinSim);
+            }
           }}
-          onChangeMinSim={setSimilarMinSim}
+          onChangeMinSim={(s) => {
+            setSimilarMinSim(s);
+            if (similarResult?.seed_filename) {
+              void handleMineSimilar(similarResult.seed_filename, similarTopK, s);
+            }
+          }}
           onOpenSlice={(fn) => {
             if (!similarResult) return;
             navigate(
@@ -382,20 +401,20 @@ export const DataEnginePage: React.FC = () => {
                 buildSimilarSliceStudioUrl(
                   projectId,
                   cl.seed_filename,
-                  Math.min(200, Math.max(cl.size, 50)),
+                  0,
                   clusterSim,
                   fn || cl.seed_filename,
                   'similar'
                 )
               )
             }
-            onInspectSeed={(seed, size) => {
-              const k = size > 100 ? 200 : size > 50 ? 100 : 50;
-              setSimilarTopK(k);
+            onInspectSeed={(seed) => {
+              setSimilarTopK(0);
               setSimilarMinSim(clusterSim);
-              void handleMineSimilar(seed, k);
+              void handleMineSimilar(seed, 0, clusterSim);
             }}
             onTagClusterDagger={handleTagSliceDagger}
+            onLoadMore={() => void loadClusters(clustersData?.clusters.length ?? 0, true)}
           />
         ) : (
           <section className="space-y-3">

@@ -331,6 +331,48 @@ class FlywheelRepository(BaseRepository):
             conn.commit()
         return len(filenames)
 
+    def get_batch_sample_details(
+        self, filenames: list[str], include_data: bool = True
+    ) -> dict[str, dict[str, Any]]:
+        """Batch fetch sample & flywheel metadata (eliminates N+1 queries on large slices)."""
+        if not filenames:
+            return {}
+        data_col = "s.data AS label_data," if include_data else "NULL AS label_data,"
+        out: dict[str, dict[str, Any]] = {}
+        with self._get_connection() as conn:
+            for i in range(0, len(filenames), 500):
+                chunk = filenames[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT s.image_name, s.is_labeled, {data_col}
+                           COALESCE(f.error_score, 0.0) AS error_score,
+                           COALESCE(f.uncertainty_score, 0.0) AS uncertainty_score,
+                           COALESCE(f.is_dagger, 0) AS is_dagger,
+                           COALESCE(f.is_gold_val, 0) AS is_gold_val,
+                           COALESCE(f.error_flags, '[]') AS error_flags
+                    FROM samples s
+                    LEFT JOIN sample_flywheel f ON f.image_name = s.image_name
+                    WHERE s.image_name IN ({ph})
+                    """,
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    try:
+                        flags = json.loads(r["error_flags"] or "[]")
+                    except Exception:
+                        flags = []
+                    out[str(r["image_name"])] = {
+                        "is_labeled": bool(r["is_labeled"]),
+                        "data": r["label_data"] if include_data else None,
+                        "error_score": round(float(r["error_score"] or 0.0), 4),
+                        "uncertainty_score": round(float(r["uncertainty_score"] or 0.0), 4),
+                        "is_dagger": bool(r["is_dagger"]),
+                        "is_gold_val": bool(r["is_gold_val"]),
+                        "error_flags": flags,
+                    }
+        return out
+
     def get_export_metadata_map(self, project_id: int) -> dict[str, dict[str, Any]]:
         """Fetch weights and pool flags for all samples in a project during dataset export."""
         with self._get_connection() as conn:
