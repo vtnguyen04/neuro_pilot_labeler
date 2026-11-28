@@ -599,23 +599,26 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
         setSpacePressed(true);
         return;
       }
-      if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if ((e.code === 'Digit0' || e.key === '0') && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         resetTransform();
         return;
       }
-      if (e.key === 'Enter' && draftPoints.length > 0) {
+      if ((e.code === 'Enter' || e.key === 'Enter') && draftPoints.length > 0) {
         e.preventDefault();
         commitDraft();
         return;
       }
-      if ((e.key === 'Backspace' || e.key === 'Delete') && draftPoints.length > 0) {
+      if (
+        (e.code === 'Backspace' || e.code === 'Delete' || e.key === 'Backspace' || e.key === 'Delete') &&
+        draftPoints.length > 0
+      ) {
         e.preventDefault();
         e.stopPropagation();
         setDraftPoints((prev) => prev.slice(0, -1));
         return;
       }
-      if (e.key === 'Escape') {
+      if (e.code === 'Escape' || e.key === 'Escape') {
         if (draftPoints.length > 0) {
           setDraftPoints([]);
           return;

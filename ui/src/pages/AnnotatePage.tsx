@@ -639,16 +639,17 @@ export const AnnotatePage: React.FC = () => {
     [project]
   );
 
-  // Strict, modifier-safe, modal-aware studio keyboard handler
+  // Strict, modifier-safe, IME-safe (e.code), modal-aware studio keyboard handler
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (anyModalOpen) return;
 
+      const code = e.code;
       const k = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
 
-      // Global Ctrl/Cmd+S works even inside inputs
-      if (mod && k === 's') {
+      // Global Ctrl/Cmd+S works even inside inputs and with Vietnamese IME active
+      if (mod && (code === 'KeyS' || k === 's')) {
         e.preventDefault();
         handleSave();
         return;
@@ -657,28 +658,28 @@ export const AnnotatePage: React.FC = () => {
       if (isTextInputElement(document.activeElement)) return;
 
       // Undo / Redo
-      if (mod && k === 'z') {
+      if (mod && (code === 'KeyZ' || k === 'z')) {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
-      if (mod && k === 'y') {
+      if (mod && (code === 'KeyY' || k === 'y')) {
         e.preventDefault();
         handleRedo();
         return;
       }
 
-      // Never let browser/OS Ctrl/Meta/Alt combos trigger single-key shortcuts!
+      // Never let browser/OS Ctrl/Meta/Alt combos trigger single-key shortcuts
       if (mod || e.altKey) return;
 
-      if (e.key === '?') {
+      if (e.key === '?' || (e.shiftKey && code === 'Slash')) {
         e.preventDefault();
         setShortcutsOpen(true);
         return;
       }
 
-      if (e.shiftKey && k === 'x') {
+      if (e.shiftKey && (code === 'KeyX' || k === 'x')) {
         e.preventDefault();
         if (selectedFilenameRef.current) setConfirmState({ kind: 'delete' });
         return;
@@ -686,31 +687,37 @@ export const AnnotatePage: React.FC = () => {
 
       if (e.shiftKey) return;
 
-      if (e.key === 'ArrowRight' || k === 'd') {
+      if (code === 'ArrowRight' || e.key === 'ArrowRight' || code === 'KeyD' || k === 'd') {
         e.preventDefault();
         goStep(1);
-      } else if (e.key === 'ArrowLeft' || k === 'a') {
+      } else if (code === 'ArrowLeft' || e.key === 'ArrowLeft' || code === 'KeyA' || k === 'a') {
         e.preventDefault();
         goStep(-1);
-      } else if (k === 's') {
+      } else if (code === 'KeyS' || k === 's') {
         e.preventDefault();
         handleSave();
-      } else if (k === 'v') {
+      } else if (code === 'KeyV' || k === 'v') {
+        e.preventDefault();
         setMode('select');
-      } else if ((k === 'b' || k === 'q') && canUseMode('bbox')) {
+      } else if ((code === 'KeyB' || code === 'KeyQ' || k === 'b' || k === 'q') && canUseMode('bbox')) {
+        e.preventDefault();
         setMode('bbox');
-      } else if (k === 'l' && canUseMode('lane')) {
+      } else if ((code === 'KeyL' || k === 'l') && canUseMode('lane')) {
+        e.preventDefault();
         setMode('lane');
-      } else if (k === 'g' && canUseMode('polygon')) {
+      } else if ((code === 'KeyG' || k === 'g') && canUseMode('polygon')) {
+        e.preventDefault();
         setMode('polygon');
-      } else if ((k === 't' || k === 'w') && canUseMode('trajectory')) {
+      } else if ((code === 'KeyT' || code === 'KeyW' || k === 't' || k === 'w') && canUseMode('trajectory')) {
+        e.preventDefault();
         setMode('trajectory');
-      } else if (k === 'f') {
+      } else if (code === 'KeyF' || k === 'f') {
+        e.preventDefault();
         setStripCollapsed((v) => !v);
-      } else if (k === 'p') {
+      } else if (code === 'KeyP' || k === 'p') {
         e.preventDefault();
         handlePropagatePrev();
-      } else if (k === 'c') {
+      } else if (code === 'KeyC' || k === 'c') {
         if (selection.kind === 'bbox' && selection.index !== null) {
           e.preventDefault();
           setPickerTriggerToken((n) => n + 1);
@@ -719,16 +726,35 @@ export const AnnotatePage: React.FC = () => {
           handleUpdate({ waypoints: [], control_points: [] });
         }
       } else if (mode === 'trajectory' && canUseMode('trajectory')) {
-        if (k === '1') handleSpawnTemplate('straight');
-        else if (k === '2') handleSpawnTemplate('left');
-        else if (k === '3') handleSpawnTemplate('right');
-        else if (k === '4') handleSpawnTemplate('lc_left');
-        else if (k === '5') handleSpawnTemplate('lc_right');
-        else if (k === '6') handleSpawnTemplate('s_left_right');
-        else if (k === '7') handleSpawnTemplate('s_right_left');
+        if (code === 'Digit1' || k === '1') {
+          e.preventDefault();
+          handleSpawnTemplate('straight');
+        } else if (code === 'Digit2' || k === '2') {
+          e.preventDefault();
+          handleSpawnTemplate('left');
+        } else if (code === 'Digit3' || k === '3') {
+          e.preventDefault();
+          handleSpawnTemplate('right');
+        } else if (code === 'Digit4' || k === '4') {
+          e.preventDefault();
+          handleSpawnTemplate('lc_left');
+        } else if (code === 'Digit5' || k === '5') {
+          e.preventDefault();
+          handleSpawnTemplate('lc_right');
+        } else if (code === 'Digit6' || k === '6') {
+          e.preventDefault();
+          handleSpawnTemplate('s_left_right');
+        } else if (code === 'Digit7' || k === '7') {
+          e.preventDefault();
+          handleSpawnTemplate('s_right_left');
+        }
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selection.kind && selection.index !== null) {
+      if (
+        (code === 'Delete' || code === 'Backspace' || e.key === 'Delete' || e.key === 'Backspace') &&
+        selection.kind &&
+        selection.index !== null
+      ) {
         e.preventDefault();
         const cur = labelDataRef.current;
         if (selection.kind === 'bbox') {
