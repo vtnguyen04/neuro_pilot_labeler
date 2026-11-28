@@ -260,3 +260,32 @@ class AssistService:
             draft["control_points"] = []
 
         return draft
+
+    def run_audit_batch(
+        self,
+        items: list[dict[str, Any]],
+        checkpoint_path: str | None = None,
+        conf_thres: float = 0.25,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Execute warm GPU audit batch returning detections, waypoints, MHP stats & embeddings."""
+        if checkpoint_path and checkpoint_path.strip():
+            ckpt = Path(checkpoint_path.strip()).expanduser()
+        else:
+            ckpt = _resolve_checkpoint_path("pilot_mhp_v2")
+        if ckpt is None or not ckpt.is_file():
+            raise FileNotFoundError(
+                "No NeuroPilot v2 checkpoint available. Set NEUROPILOT_V2_CKPT or pass checkpoint_path."
+            )
+
+        payload = {
+            "cmd": "audit_batch",
+            "checkpoint_path": str(ckpt),
+            "conf_thres": conf_thres,
+            "items": items,
+        }
+        if _in_process_ready():
+            from .assist_worker import _run_audit_batch
+
+            return _run_audit_batch(self._cache, payload), ckpt.name
+        resp = self._worker.call(payload)
+        return resp["results"], ckpt.name

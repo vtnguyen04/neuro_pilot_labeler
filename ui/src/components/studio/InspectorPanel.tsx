@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import {
   AssistModelInfo,
   CanvasSelection,
+  FlywheelItem,
   LabelState,
   Project,
   ToolMode,
@@ -49,6 +50,10 @@ interface InspectorPanelProps {
   activeCommandName: string;
   isAssistRunning: boolean;
   onRunAssist: (withDepth: boolean) => void;
+  frameFlywheel: FlywheelItem | null;
+  onToggleDagger: () => void;
+  onToggleGoldVal: () => void;
+  onMineSimilar: () => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = (props) => {

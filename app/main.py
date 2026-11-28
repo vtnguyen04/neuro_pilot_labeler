@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .core.config import Config
-from .routers import assist_router, label_router, upload_router, version_router
+from .routers import assist_router, flywheel_router, label_router, upload_router, version_router
 
 app = FastAPI(title=Config.PROJECT_NAME)
 
@@ -25,6 +25,7 @@ app.include_router(label_router.router)
 app.include_router(version_router.router)
 app.include_router(upload_router.router)
 app.include_router(assist_router.router)
+app.include_router(flywheel_router.router)
 
 
 @app.get("/favicon.ico", include_in_schema=False)

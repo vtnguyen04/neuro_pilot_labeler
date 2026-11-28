@@ -163,6 +163,81 @@ export interface AssistDraft {
   ran_models: string[];
 }
 
+export type FlywheelMode =
+  | 'error'
+  | 'uncertainty'
+  | 'priority'
+  | 'correction'
+  | 'dagger'
+  | 'gold_val'
+  | 'pseudo';
+
+export interface FlywheelScanJob {
+  status: 'idle' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'error';
+  processed: number;
+  total: number;
+  fps?: number;
+  model_tag?: string;
+  error?: string | null;
+}
+
+export interface FlywheelOverview {
+  project_id: number;
+  total_samples: number;
+  labeled_samples: number;
+  unlabeled_samples: number;
+  scanned_samples: number;
+  embedded_samples: number;
+  suspected_errors: number;
+  high_uncertainty: number;
+  corrected_count: number;
+  dagger_count: number;
+  gold_val_count: number;
+  pseudo_count: number;
+  mean_error: number;
+  mean_uncertainty: number;
+  mean_weight: number;
+  model_tag: string;
+  last_scanned_at?: string | null;
+  scan_job: FlywheelScanJob;
+}
+
+export interface FlywheelItem {
+  filename: string;
+  project_id?: number;
+  is_labeled?: boolean;
+  model_tag?: string;
+  error_score: number;
+  uncertainty_score: number;
+  priority_score: number;
+  correction_delta: number;
+  sample_weight: number;
+  is_dagger: boolean;
+  is_gold_val: boolean;
+  is_pseudo: boolean;
+  error_flags: string[];
+  pred_summary: Record<string, number | null>;
+  has_embedding: boolean;
+  scanned_at?: string | null;
+}
+
+export interface SimilarMatch {
+  filename: string;
+  similarity: number;
+  is_labeled: boolean;
+  error_score: number;
+  uncertainty_score: number;
+  is_dagger: boolean;
+  is_gold_val: boolean;
+  error_flags: string[];
+}
+
+export interface SimilarSearchResponse {
+  seed_filename: string;
+  total_indexed: number;
+  matches: SimilarMatch[];
+}
+
 export interface Stats {
   raw: number;
   train: number;

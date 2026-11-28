@@ -23,6 +23,8 @@ export interface StudioFilters {
   classId: number | null;
   command: number | null;
   hasTrajectory: boolean | null;
+  sortBy: 'name' | 'error' | 'uncertainty' | 'priority' | 'correction';
+  pool: '' | 'dagger' | 'gold_val' | 'pseudo';
 }
 
 interface StudioHeaderProps {
@@ -113,7 +115,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   const extraFilterCount =
     (filters.classId !== null ? 1 : 0) +
     (filters.command !== null ? 1 : 0) +
-    (filters.hasTrajectory !== null ? 1 : 0);
+    (filters.hasTrajectory !== null ? 1 : 0) +
+    (filters.sortBy !== 'name' ? 1 : 0) +
+    (filters.pool !== '' ? 1 : 0);
 
   const hasOutOfRangeCmd =
     currentCommand < 0 || currentCommand >= commands.length;
@@ -211,6 +215,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                         classId: null,
                         command: null,
                         hasTrajectory: null,
+                        sortBy: 'name',
+                        pool: '',
                       })
                     }
                     className="text-[13px] text-blue-400 hover:text-blue-300 flex items-center gap-1"
@@ -283,6 +289,49 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="pt-2 border-t border-white/[0.08] space-y-2.5">
+                <div className="space-y-1">
+                  <label className="text-[13px] text-zinc-400">Queue Order (Data Engine)</label>
+                  <select
+                    value={filters.sortBy}
+                    onChange={(e) => {
+                      onChangeFilters({
+                        ...filters,
+                        sortBy: e.target.value as StudioFilters['sortBy'],
+                      });
+                      e.currentTarget.blur();
+                    }}
+                    className="studio-input w-full py-1.5 text-[13px]"
+                  >
+                    <option value="name">Filename (A → Z)</option>
+                    <option value="error">Suspected Label Errors ↓</option>
+                    <option value="uncertainty">Active Uncertainty ↓</option>
+                    <option value="priority">Smart Priority ↓</option>
+                    <option value="correction">Highest Weight / Edits ↓</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[13px] text-zinc-400">Flywheel Pool</label>
+                  <select
+                    value={filters.pool}
+                    onChange={(e) => {
+                      onChangeFilters({
+                        ...filters,
+                        pool: e.target.value as StudioFilters['pool'],
+                      });
+                      e.currentTarget.blur();
+                    }}
+                    className="studio-input w-full py-1.5 text-[13px]"
+                  >
+                    <option value="">All Pools</option>
+                    <option value="dagger">DAgger Recovery</option>
+                    <option value="gold_val">Frozen Gold Val</option>
+                    <option value="pseudo">Teacher Pseudo-Labels</option>
+                  </select>
+                </div>
               </div>
             </div>
           )}

@@ -32,6 +32,8 @@ class SampleService:
         time_of_day: str | None = None,
         search: str | None = None,
         summary: bool = False,
+        sort_by: str | None = None,
+        pool: str | None = None,
     ) -> list[dict[str, Any]]:
         if summary and hasattr(self.sample_repo, "get_sample_summaries"):
             return self.sample_repo.get_sample_summaries(
@@ -48,6 +50,8 @@ class SampleService:
                 weather,
                 time_of_day,
                 search,
+                sort_by=sort_by,
+                pool=pool,
             )
         samples = self.sample_repo.get_all_samples(
             limit,

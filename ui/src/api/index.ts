@@ -3,11 +3,16 @@ import {
   AssistDraft,
   AssistModelInfo,
   ExportFormatInfo,
+  FlywheelItem,
+  FlywheelMode,
+  FlywheelOverview,
+  FlywheelScanJob,
   LabelState,
   Project,
   ProjectMode,
   ProjectPreset,
   Sample,
+  SimilarSearchResponse,
   Stats,
   Version,
 } from '../types';
@@ -103,6 +108,8 @@ export interface ListSamplesParams {
   time_of_day?: string;
   search?: string;
   summary?: boolean;
+  sort_by?: string;
+  pool?: string;
 }
 
 export const API = {
@@ -283,6 +290,93 @@ export const API = {
           include_depth_overlay: options.includeDepthOverlay ?? false,
           checkpoint_path: options.checkpointPath?.trim() || null,
         }),
+      }),
+  },
+  flywheel: {
+    overview: (projectId: number, signal?: AbortSignal) =>
+      fetchJSON<FlywheelOverview>(`/flywheel/${projectId}/overview`, { signal }),
+    startScan: (
+      projectId: number,
+      opts: {
+        limit?: number | null;
+        only_unscanned?: boolean;
+        checkpoint_path?: string | null;
+        conf_thres?: number;
+      }
+    ) =>
+      fetchJSON<FlywheelScanJob>(`/flywheel/${projectId}/scan`, {
+        method: 'POST',
+        body: JSON.stringify(opts),
+      }),
+    cancelScan: (projectId: number) =>
+      fetchJSON<FlywheelScanJob>(`/flywheel/${projectId}/scan/cancel`, { method: 'POST' }),
+    queue: (projectId: number, mode: FlywheelMode, limit = 60, offset = 0, signal?: AbortSignal) =>
+      fetchJSON<FlywheelItem[]>(
+        `/flywheel/${projectId}/queue?mode=${encodeURIComponent(mode)}&limit=${limit}&offset=${offset}`,
+        { signal }
+      ),
+    similar: (
+      projectId: number,
+      filename: string,
+      topK = 24,
+      includeUnlabeled = true,
+      checkpointPath?: string | null
+    ) => {
+      const q = new URLSearchParams({
+        top_k: String(topK),
+        include_unlabeled: String(includeUnlabeled),
+      });
+      if (checkpointPath?.trim()) q.set('checkpoint_path', checkpointPath.trim());
+      return fetchJSON<SimilarSearchResponse>(
+        `/flywheel/${projectId}/similar/${encodeURIComponent(filename)}?${q.toString()}`
+      );
+    },
+    pseudoLabel: (
+      projectId: number,
+      opts: {
+        max_frames?: number;
+        min_det_conf?: number;
+        max_uncertainty?: number;
+        checkpoint_path?: string | null;
+      }
+    ) =>
+      fetchJSON<{ status: string; scanned: number; accepted: number; skipped: number }>(
+        `/flywheel/${projectId}/pseudo-label`,
+        { method: 'POST', body: JSON.stringify(opts) }
+      ),
+    freezeGoldVal: (projectId: number, count: number, replace = false) =>
+      fetchJSON<{ status: string; locked_count: number; replace: boolean }>(
+        `/flywheel/${projectId}/gold-val/freeze`,
+        { method: 'POST', body: JSON.stringify({ count, replace }) }
+      ),
+    bulkDagger: (projectId: number, filenames: string[], isDagger = true, weight = 2.5) =>
+      fetchJSON<{ status: string; updated: number; is_dagger: boolean }>(
+        `/flywheel/${projectId}/dagger/bulk`,
+        { method: 'POST', body: JSON.stringify({ filenames, is_dagger: isDagger, weight }) }
+      ),
+    getSample: (filename: string, signal?: AbortSignal) =>
+      fetchJSON<FlywheelItem>(`/flywheel/sample/${encodeURIComponent(filename)}`, { signal }),
+    patchFlags: (
+      filename: string,
+      patch: {
+        is_dagger?: boolean;
+        is_gold_val?: boolean;
+        is_pseudo?: boolean;
+        sample_weight?: number;
+      }
+    ) =>
+      fetchJSON<FlywheelItem>(`/flywheel/sample/${encodeURIComponent(filename)}/flags`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }),
+    recordCorrection: (
+      filename: string,
+      aiDraft: Record<string, unknown>,
+      savedLabel: Record<string, unknown>
+    ) =>
+      fetchJSON<FlywheelItem>(`/flywheel/sample/${encodeURIComponent(filename)}/correction`, {
+        method: 'POST',
+        body: JSON.stringify({ ai_draft: aiDraft, saved_label: savedLabel }),
       }),
   },
 };

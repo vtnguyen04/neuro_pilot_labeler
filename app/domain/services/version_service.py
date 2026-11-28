@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import random
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +14,7 @@ from PIL import Image
 
 from ...core.config import Config
 from ...exporters import EXPORTER_REGISTRY, ExportContext
+from ...repositories.flywheel_repository import FlywheelRepository
 from ..interfaces.repository import IProjectRepository, ISampleRepository, IVersionRepository
 from ..models.presets import DEFAULT_DRIVING_CLASSES
 from ..models.project import Project
@@ -158,7 +160,33 @@ class VersionService:
         version_dir.mkdir(parents=True, exist_ok=True)
         exporter.prepare_dirs(version_dir)
 
-        splits = _stratified_split(all_samples, len(classes), train_ratio, val_ratio, test_ratio)
+        fw_meta: dict[str, dict[str, Any]] = {}
+        db_path = getattr(self.sample_repo, "db_path", None)
+        if isinstance(db_path, str) and db_path:
+            try:
+                fw_meta = FlywheelRepository(db_path).get_export_metadata_map(project_id)
+            except Exception:
+                fw_meta = {}
+
+        # Pin Frozen Gold Validation samples strictly into `val/` (zero train leakage)
+        gold_val = [s for s in all_samples if fw_meta.get(s.filename, {}).get("is_gold_val")]
+        flexible = [s for s in all_samples if not fw_meta.get(s.filename, {}).get("is_gold_val")]
+        if gold_val and flexible:
+            rem_val = max(0.0, val_ratio - len(gold_val) / max(len(all_samples), 1))
+            rem_total = max(train_ratio + rem_val + test_ratio, 1e-6)
+            splits = _stratified_split(
+                flexible,
+                len(classes),
+                train_ratio / rem_total,
+                rem_val / rem_total,
+                test_ratio / rem_total,
+            )
+            splits["val"].extend(gold_val)
+        elif gold_val:
+            splits = {"train": [], "val": gold_val, "test": []}
+        else:
+            splits = _stratified_split(all_samples, len(classes), train_ratio, val_ratio, test_ratio)
+
         ctx = ExportContext(version_dir=version_dir, project=project, classes=classes, splits=splits)
 
         try:
@@ -186,6 +214,38 @@ class VersionService:
             total_count = sum(1 for ok in pool.map(_process, tasks) if ok)
 
         meta = exporter.finalize(ctx)
+
+        # Write training sample weights & flywheel audit manifest for v3+ WeightedRandomSampler
+        weights_out: dict[str, float] = {}
+        manifest_samples: dict[str, dict[str, Any]] = {}
+        for split_name, items in splits.items():
+            for sample in items:
+                info = fw_meta.get(sample.filename) or {}
+                w = float(info.get("weight", 1.0))
+                if split_name == "train":
+                    weights_out[sample.filename] = w
+                if info:
+                    manifest_samples[sample.filename] = {"split": split_name, **info}
+
+        if weights_out:
+            (version_dir / "sample_weights.json").write_text(
+                json.dumps(weights_out, indent=2), encoding="utf-8"
+            )
+        if manifest_samples:
+            (version_dir / "flywheel_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "gold_val_locked": len(gold_val),
+                        "dagger_count": sum(1 for v in manifest_samples.values() if v.get("is_dagger")),
+                        "pseudo_count": sum(1 for v in manifest_samples.values() if v.get("is_pseudo")),
+                        "weighted_train_count": sum(1 for w in weights_out.values() if w > 1.05),
+                        "samples": manifest_samples,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
         self.version_repo.update_sample_count(version_id, total_count)
         return {
             "status": "published",
@@ -193,6 +253,7 @@ class VersionService:
             "path": str(version_dir),
             "export_format": export_format,
             "sample_count": total_count,
+            "gold_val_locked": len(gold_val),
             **meta,
         }
 

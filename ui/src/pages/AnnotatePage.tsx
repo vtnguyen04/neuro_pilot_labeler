@@ -22,6 +22,7 @@ import {
   CanvasSelection,
   DEFAULT_SCENE_ATTRIBUTES,
   EMPTY_LABEL_STATE,
+  FlywheelItem,
   LabelState,
   LayerVisibility,
   Project,
@@ -93,16 +94,26 @@ export const AnnotatePage: React.FC = () => {
     const cls = searchParams.get('class_id');
     const cmd = searchParams.get('command');
     const traj = searchParams.get('has_traj');
+    const sb = searchParams.get('sort_by');
+    const pl = searchParams.get('pool');
+    const sortBy: StudioFilters['sortBy'] =
+      sb === 'error' || sb === 'uncertainty' || sb === 'priority' || sb === 'correction'
+        ? sb
+        : 'name';
+    const pool: StudioFilters['pool'] =
+      pl === 'dagger' || pl === 'gold_val' || pl === 'pseudo' ? pl : '';
     return {
       status:
         st === 'labeled' || st === 'unlabeled' || st === 'all'
           ? st
-          : initialFile
+          : initialFile || sortBy !== 'name' || pool !== ''
             ? 'all'
             : 'unlabeled',
       classId: cls !== null && cls !== '' ? parseInt(cls, 10) : null,
       command: cmd !== null && cmd !== '' ? parseInt(cmd, 10) : null,
       hasTrajectory: traj === 'true' ? true : traj === 'false' ? false : null,
+      sortBy,
+      pool,
     };
   });
 
@@ -156,6 +167,11 @@ export const AnnotatePage: React.FC = () => {
   const [assistRunning, setAssistRunning] = useState(false);
   const [depthOverlay, setDepthOverlay] = useState<string | null>(null);
   const [depthOpacity, setDepthOpacity] = useState(0.45);
+  const [frameFlywheel, setFrameFlywheel] = useState<FlywheelItem | null>(null);
+  const lastAssistDraftRef = useRef<{
+    filename: string;
+    draft: { bboxes: LabelState['bboxes']; waypoints: LabelState['waypoints'] };
+  } | null>(null);
 
   const lastSavedJson = useRef('');
   const initialAutoFallbackDone = useRef(Boolean(searchParams.get('status')) || Boolean(initialFile));
@@ -260,6 +276,8 @@ export const AnnotatePage: React.FC = () => {
           command: filters.command ?? undefined,
           has_control_points: filters.hasTrajectory ?? undefined,
           summary: true,
+          sort_by: filters.sortBy !== 'name' ? filters.sortBy : undefined,
+          pool: filters.pool || undefined,
         },
         ac.signal
       )
@@ -354,6 +372,20 @@ export const AnnotatePage: React.FC = () => {
         if (selectedFilenameRef.current === targetFile) {
           lastSavedJson.current = JSON.stringify(snapshot);
         }
+        // Technique #3: automatically log human correction effort if frame was AI-assisted
+        const aiRec = lastAssistDraftRef.current;
+        if (aiRec && aiRec.filename === targetFile) {
+          API.flywheel
+            .recordCorrection(
+              targetFile,
+              aiRec.draft as unknown as Record<string, unknown>,
+              snapshot as unknown as Record<string, unknown>
+            )
+            .then((meta) => {
+              if (selectedFilenameRef.current === targetFile) setFrameFlywheel(meta);
+            })
+            .catch(() => {});
+        }
         const labeledVal = res.is_labeled ?? true;
         setSamples((prev) =>
           prev.map((s) => (s.filename === targetFile ? { ...s, is_labeled: labeledVal } : s))
@@ -381,6 +413,13 @@ export const AnnotatePage: React.FC = () => {
       setSelection({ kind: null, index: null });
       setDepthOverlay(null);
       replaceFileInUrl(filename);
+      setFrameFlywheel(null);
+      API.flywheel
+        .getSample(filename)
+        .then((meta) => {
+          if (selectedFilenameRef.current === filename) setFrameFlywheel(meta);
+        })
+        .catch(() => {});
 
       const cached = !options?.forceNetwork ? labelCacheRef.current.get(filename) : undefined;
       if (cached) {
@@ -680,6 +719,10 @@ export const AnnotatePage: React.FC = () => {
                 : extractControlPoints(draft.waypoints, 4)
               : cur.control_points;
 
+          lastAssistDraftRef.current = {
+            filename: targetFile,
+            draft: { bboxes: draft.bboxes, waypoints: draft.waypoints },
+          };
           handleUpdate({
             bboxes: nextBBoxes,
             polylines: nextPolylines,
@@ -1099,6 +1142,8 @@ export const AnnotatePage: React.FC = () => {
                       classId: null,
                       command: null,
                       hasTrajectory: null,
+                      sortBy: 'name',
+                      pool: '',
                     })
                   }
                   className="btn-secondary"
@@ -1156,6 +1201,41 @@ export const AnnotatePage: React.FC = () => {
           activeCommandName={project.commands[labelData.command] || `CMD_${labelData.command}`}
           isAssistRunning={assistRunning}
           onRunAssist={(withDepth) => handleRunAssist(withDepth)}
+          frameFlywheel={frameFlywheel}
+          onToggleDagger={async () => {
+            const fn = selectedFilenameRef.current;
+            if (!fn) return;
+            try {
+              const next = !(frameFlywheel?.is_dagger ?? false);
+              const updated = await API.flywheel.patchFlags(fn, { is_dagger: next });
+              setFrameFlywheel(updated);
+              toast(
+                next ? 'Tagged as DAgger Recovery (2.5× weight).' : 'Removed DAgger tag.',
+                'info'
+              );
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Update failed', 'error');
+            }
+          }}
+          onToggleGoldVal={async () => {
+            const fn = selectedFilenameRef.current;
+            if (!fn) return;
+            try {
+              const next = !(frameFlywheel?.is_gold_val ?? false);
+              const updated = await API.flywheel.patchFlags(fn, { is_gold_val: next });
+              setFrameFlywheel(updated);
+              toast(
+                next ? 'Locked into Frozen Gold Validation.' : 'Unlocked from Gold Validation.',
+                'info'
+              );
+            } catch (err) {
+              toast(err instanceof Error ? err.message : 'Update failed', 'error');
+            }
+          }}
+          onMineSimilar={() => {
+            const fn = selectedFilenameRef.current;
+            if (fn) navigate(`/flywheel/${projectId}?similar=${encodeURIComponent(fn)}`);
+          }}
         />
       </div>
 

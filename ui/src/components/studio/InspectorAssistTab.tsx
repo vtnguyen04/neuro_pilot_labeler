@@ -1,6 +1,6 @@
-import { Sparkles, X } from 'lucide-react';
+import { Lock, Radar, ShieldAlert, Sparkles, X } from 'lucide-react';
 import React from 'react';
-import { AssistModelInfo } from '../../types';
+import { AssistModelInfo, FlywheelItem } from '../../types';
 
 interface InspectorAssistTabProps {
   assistModels: AssistModelInfo[];
@@ -19,6 +19,10 @@ interface InspectorAssistTabProps {
   activeCommandName: string;
   isAssistRunning: boolean;
   onRunAssist: (withDepth: boolean) => void;
+  frameFlywheel: FlywheelItem | null;
+  onToggleDagger: () => void;
+  onToggleGoldVal: () => void;
+  onMineSimilar: () => void;
 }
 
 function basenameOf(p?: string | null): string {
@@ -44,6 +48,10 @@ export const InspectorAssistTab: React.FC<InspectorAssistTabProps> = ({
   activeCommandName,
   isAssistRunning,
   onRunAssist,
+  frameFlywheel,
+  onToggleDagger,
+  onToggleGoldVal,
+  onMineSimilar,
 }) => {
   const customActive = customAssistCkpt.trim().length > 0;
   const readyNonDepth = assistModels.filter(
@@ -72,6 +80,78 @@ export const InspectorAssistTab: React.FC<InspectorAssistTabProps> = ({
         <p className="text-[13px] text-zinc-400 leading-relaxed">
           Predict bounding boxes and ego trajectory waypoints using local checkpoints.
         </p>
+      </div>
+
+      {/* Data Engine Flywheel Frame Controls (Above the fold!) */}
+      <div className="p-2.5 rounded-lg bg-[#101114] border border-white/[0.08] space-y-2">
+        <div className="flex items-center justify-between text-[13px]">
+          <span className="font-semibold text-zinc-400 uppercase tracking-wider">Data Engine</span>
+          <span className="font-mono num text-blue-300">
+            {(frameFlywheel?.sample_weight ?? 1.0).toFixed(1)}× wt
+          </span>
+        </div>
+
+        {frameFlywheel && (frameFlywheel.error_score > 0 || frameFlywheel.uncertainty_score > 0) && (
+          <div className="grid grid-cols-2 gap-1.5 text-[13px] font-mono num">
+            <div className="px-2 py-1 rounded bg-[#14161a] border border-white/[0.07] flex justify-between">
+              <span className="text-zinc-400">Err</span>
+              <span className="text-rose-300">{frameFlywheel.error_score.toFixed(2)}</span>
+            </div>
+            <div className="px-2 py-1 rounded bg-[#14161a] border border-white/[0.07] flex justify-between">
+              <span className="text-zinc-400">Unc</span>
+              <span className="text-amber-300">{frameFlywheel.uncertainty_score.toFixed(2)}</span>
+            </div>
+          </div>
+        )}
+
+        {frameFlywheel && frameFlywheel.error_flags.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {frameFlywheel.error_flags.slice(0, 3).map((flag) => (
+              <span
+                key={flag}
+                className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono text-[13px] text-zinc-300"
+              >
+                {flag}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleDagger}
+            className={`py-1 px-2 rounded-md border text-[13px] flex items-center justify-center gap-1.5 transition-colors ${
+              frameFlywheel?.is_dagger
+                ? 'border-orange-500/60 bg-orange-500/20 text-orange-200 font-medium'
+                : 'border-white/[0.09] bg-[#1b1e24] text-zinc-300 hover:border-white/[0.18]'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <span>DAgger</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleGoldVal}
+            className={`py-1 px-2 rounded-md border text-[13px] flex items-center justify-center gap-1.5 transition-colors ${
+              frameFlywheel?.is_gold_val
+                ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200 font-medium'
+                : 'border-white/[0.09] bg-[#1b1e24] text-zinc-300 hover:border-white/[0.18]'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>Gold Val</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onMineSimilar}
+          className="w-full btn-secondary py-1 flex items-center justify-center gap-1.5"
+        >
+          <Radar className="w-3.5 h-3.5 text-blue-400" />
+          <span>Mine Similar Failures</span>
+        </button>
       </div>
 
       {/* Output Targets */}

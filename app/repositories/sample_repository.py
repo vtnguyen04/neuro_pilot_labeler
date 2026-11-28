@@ -111,20 +111,11 @@ class SampleRepository(BaseRepository, ISampleRepository):
         return clauses, params
 
     def get_all_samples(
-        self,
-        limit: int = 100,
-        offset: int = 0,
-        is_labeled: bool | None = None,
-        split: str | None = None,
-        project_id: int | None = None,
-        class_id: int | None = None,
-        command: int | None = None,
-        has_control_points: bool | None = None,
-        has_lanes: bool | None = None,
-        has_polygons: bool | None = None,
-        weather: str | None = None,
-        time_of_day: str | None = None,
-        search: str | None = None,
+        self, limit: int = 100, offset: int = 0, is_labeled: bool | None = None,
+        split: str | None = None, project_id: int | None = None, class_id: int | None = None,
+        command: int | None = None, has_control_points: bool | None = None,
+        has_lanes: bool | None = None, has_polygons: bool | None = None,
+        weather: str | None = None, time_of_day: str | None = None, search: str | None = None,
     ) -> list[Sample]:
         query = (
             "SELECT image_name as filename, is_labeled, updated_at, data, image_path, project_id "
@@ -144,30 +135,55 @@ class SampleRepository(BaseRepository, ISampleRepository):
             return [Sample.from_row(dict(row)) for row in rows]
 
     def get_sample_summaries(
-        self,
-        limit: int = 100,
-        offset: int = 0,
-        is_labeled: bool | None = None,
-        split: str | None = None,
-        project_id: int | None = None,
-        class_id: int | None = None,
-        command: int | None = None,
-        has_control_points: bool | None = None,
-        has_lanes: bool | None = None,
-        has_polygons: bool | None = None,
-        weather: str | None = None,
-        time_of_day: str | None = None,
-        search: str | None = None,
+        self, limit: int = 100, offset: int = 0, is_labeled: bool | None = None,
+        split: str | None = None, project_id: int | None = None, class_id: int | None = None,
+        command: int | None = None, has_control_points: bool | None = None,
+        has_lanes: bool | None = None, has_polygons: bool | None = None,
+        weather: str | None = None, time_of_day: str | None = None, search: str | None = None,
+        sort_by: str | None = None, pool: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Lightweight queue query skipping heavy JSON column deserialization."""
-        query = "SELECT image_name AS filename, is_labeled, updated_at FROM samples"
+        """Lightweight queue query skipping heavy JSON blobs, with optional flywheel sort/pool."""
+        use_fw = bool(pool) or sort_by in {"error", "uncertainty", "priority", "correction"}
+        if use_fw:
+            from .flywheel_repository import FlywheelRepository
+
+            FlywheelRepository(self.db_path)
+
         clauses, params = self._build_filter_clause(
             is_labeled, split, project_id, class_id, command,
             has_control_points, has_lanes, has_polygons, weather, time_of_day, search,
         )
+        if use_fw:
+            clauses = [
+                c.replace("project_id", "samples.project_id")
+                .replace("image_name", "samples.image_name")
+                .replace("is_labeled", "samples.is_labeled")
+                for c in clauses
+            ]
+            if pool == "dagger":
+                clauses.append("f.is_dagger = 1")
+            elif pool == "gold_val":
+                clauses.append("f.is_gold_val = 1")
+            elif pool == "pseudo":
+                clauses.append("f.is_pseudo = 1")
+            order_map = {
+                "error": "COALESCE(f.error_score, -1.0) DESC, samples.image_name ASC",
+                "uncertainty": "COALESCE(f.uncertainty_score, -1.0) DESC, samples.image_name ASC",
+                "priority": "COALESCE(f.priority_score, -1.0) DESC, samples.image_name ASC",
+                "correction": "COALESCE(f.sample_weight, 0.0) DESC, COALESCE(f.correction_delta, 0.0) DESC",
+            }
+            order_sql = order_map.get(sort_by or "", "samples.image_name ASC")
+            query = (
+                "SELECT samples.image_name AS filename, samples.is_labeled, samples.updated_at "
+                "FROM samples LEFT JOIN sample_flywheel f ON f.image_name = samples.image_name"
+            )
+        else:
+            order_sql = "image_name ASC"
+            query = "SELECT image_name AS filename, is_labeled, updated_at FROM samples"
+
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY image_name ASC LIMIT ? OFFSET ?"
+        query += f" ORDER BY {order_sql} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
 
         with self._get_connection() as conn:

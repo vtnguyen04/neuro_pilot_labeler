@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   BarChart3,
+  Cpu,
   Crosshair,
   FolderKanban,
   History,
@@ -20,6 +21,7 @@ export const Sidebar: React.FC = () => {
   const projectItems = [
     { icon: Layers, label: 'Dataset', path: `/dataset/${projectId}` },
     { icon: Crosshair, label: 'Annotate Studio', path: `/annotate/${projectId}` },
+    { icon: Cpu, label: 'Data Engine', path: `/flywheel/${projectId}` },
     { icon: BarChart3, label: 'Analytics', path: `/analytics/${projectId}` },
     { icon: History, label: 'Versions & Export', path: `/versions/${projectId}` },
   ];

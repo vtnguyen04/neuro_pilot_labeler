@@ -254,6 +254,8 @@ def list_labels(
     time_of_day: str | None = None,
     search: str | None = None,
     summary: bool = False,
+    sort_by: str | None = None,
+    pool: str | None = None,
     service: SampleService = Depends(get_sample_service),
 ):
     return service.get_samples(
@@ -271,6 +273,8 @@ def list_labels(
         time_of_day,
         search,
         summary=summary,
+        sort_by=sort_by,
+        pool=pool,
     )
 
 

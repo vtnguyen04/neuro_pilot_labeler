@@ -201,6 +201,148 @@ def _run_request(cache: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
     return draft
 
 
+def _attach_audit_hooks(runner: Any) -> tuple[dict[str, Any], list[Any]]:
+    """Attach lightweight forward hooks for FastViT 256-D embeddings & TrajMHPHead uncertainty."""
+    captured: dict[str, Any] = {}
+    handles: list[Any] = []
+    inner = getattr(runner, "model", None)
+    layers = getattr(inner, "layers", None) if inner is not None else None
+    if layers is None:
+        return captured, handles
+
+    feat_layer = None
+    mhp_layer = None
+    for layer in layers:
+        cls_name = type(layer).__name__
+        if cls_name in {"VPSPPF", "FastViTHead", "SPPF"}:
+            feat_layer = layer
+        elif "TrajMHP" in cls_name or "MHP" in cls_name:
+            mhp_layer = layer
+
+    if feat_layer is not None:
+        def _feat_hook(_m: Any, _inp: Any, out: Any) -> None:
+            if hasattr(out, "detach") and out.ndim == 4:
+                captured["feat"] = out.detach().mean(dim=(2, 3))[0].float().cpu().numpy()
+
+        handles.append(feat_layer.register_forward_hook(_feat_hook))
+
+    if mhp_layer is not None:
+        def _mhp_hook(_m: Any, _inp: Any, out: Any) -> None:
+            if isinstance(out, dict):
+                if "mode_logits" in out and hasattr(out["mode_logits"], "detach"):
+                    captured["mode_logits"] = out["mode_logits"].detach()[0].float().cpu().numpy()
+                if "mu" in out and hasattr(out["mu"], "detach"):
+                    captured["mu"] = out["mu"].detach()[0].float().cpu().numpy()
+                if "log_b" in out and hasattr(out["log_b"], "detach"):
+                    captured["log_b"] = out["log_b"].detach()[0].float().cpu().numpy()
+
+        handles.append(mhp_layer.register_forward_hook(_mhp_hook))
+
+    return captured, handles
+
+
+def _run_audit_batch(cache: dict[str, Any], req: dict[str, Any]) -> list[dict[str, Any]]:
+    """Run warm GPU inference on a batch of frames returning detections, waypoints, MHP stats & embeddings."""
+    import torch
+    from neuro_pilot import NeuroPilot
+
+    pt_path = str(req["checkpoint_path"])
+    if not Path(pt_path).is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {pt_path}")
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if pt_path not in cache:
+        cache[pt_path] = NeuroPilot(pt_path, device=dev)
+    runner = cache[pt_path]
+    conf_thres = float(req.get("conf_thres", 0.25))
+
+    captured, handles = _attach_audit_hooks(runner)
+    results: list[dict[str, Any]] = []
+    try:
+        for item in req.get("items", []):
+            fname = str(item["filename"])
+            img_path = item.get("image_path")
+            img_b64 = item.get("image_b64")
+            cmd = int(item.get("command", 0))
+            if img_path:
+                bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
+            elif img_b64:
+                arr = np.frombuffer(base64.b64decode(img_b64), dtype=np.uint8)
+                bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            else:
+                bgr = None
+            if bgr is None:
+                results.append({"filename": fname, "ok": False})
+                continue
+
+            captured.clear()
+            img_h, img_w = bgr.shape[:2]
+            try:
+                out = runner.predict(bgr, command=cmd, conf=conf_thres)
+            except TypeError:
+                try:
+                    out = runner.predict(bgr, conf=conf_thres)
+                except TypeError:
+                    out = runner.predict(bgr)
+
+            boxes, wps = _extract_multitask_output(
+                out, img_w, img_h, conf_thres, include_bboxes=True, include_waypoints=True
+            )
+            det_confs = [float(b.get("confidence", 0.0)) for b in boxes]
+
+            # MHP entropy, top-1 vs top-2 mode spread, and Laplace scale uncertainty
+            mhp_entropy: float | None = None
+            mode_spread: float | None = None
+            laplace_std: float | None = None
+            if "mode_logits" in captured:
+                logits = captured["mode_logits"].reshape(-1).astype(np.float64)
+                if logits.size > 1:
+                    shifted = logits - np.max(logits)
+                    probs = np.exp(shifted)
+                    probs = probs / max(float(probs.sum()), 1e-12)
+                    ent = -float(np.sum(probs * np.log(np.clip(probs, 1e-12, 1.0))))
+                    mhp_entropy = round(ent / float(np.log(logits.size)), 4)
+                    if "mu" in captured and captured["mu"].ndim == 3:
+                        order = np.argsort(probs)[::-1]
+                        top1, top2 = captured["mu"][order[0]], captured["mu"][order[1]]
+                        mode_spread = round(float(np.linalg.norm(top1 - top2, axis=1).mean()), 5)
+            if "log_b" in captured:
+                laplace_std = round(float(np.exp(np.clip(captured["log_b"], -6.0, 2.0)).mean()), 5)
+
+            emb_b64: str | None = None
+            if "feat" in captured:
+                vec = captured["feat"].astype(np.float32)
+                norm = float(np.linalg.norm(vec))
+                if norm > 1e-9:
+                    vec = vec / norm
+                emb_b64 = base64.b64encode(vec.astype(np.float16).tobytes()).decode("ascii")
+            else:
+                # Lightweight deterministic visual fallback descriptor if checkpoint lacks spatial hook
+                small = cv2.resize(bgr, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+                vec = small.mean(axis=2).reshape(-1)
+                norm = float(np.linalg.norm(vec))
+                if norm > 1e-9:
+                    vec = vec / norm
+                emb_b64 = base64.b64encode(vec.astype(np.float16).tobytes()).decode("ascii")
+
+            results.append(
+                {
+                    "filename": fname,
+                    "ok": True,
+                    "bboxes": boxes,
+                    "waypoints": wps,
+                    "det_confs": det_confs,
+                    "mhp_entropy": mhp_entropy,
+                    "mode_spread": mode_spread,
+                    "laplace_std": laplace_std,
+                    "embedding_b64": emb_b64,
+                }
+            )
+    finally:
+        for h in handles:
+            h.remove()
+    return results
+
+
 def main() -> None:
     _bootstrap_neuropilot()
     # Redirect library startup logs away from stdout protocol channel
@@ -223,6 +365,8 @@ def main() -> None:
                     "cuda": bool(torch.cuda.is_available()),
                     "torch": str(torch.__version__),
                 }
+            elif req.get("cmd") == "audit_batch":
+                resp = {"ok": True, "results": _run_audit_batch(cache, req)}
             else:
                 result = _run_request(cache, req)
                 resp = {"ok": True, "result": result}

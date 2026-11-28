@@ -17,6 +17,9 @@ const VersionsPage = React.lazy(() =>
 const AnalyticsPage = React.lazy(() =>
   import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage }))
 );
+const DataEnginePage = React.lazy(() =>
+  import('./pages/DataEnginePage').then((m) => ({ default: m.DataEnginePage }))
+);
 
 const PageLoader: React.FC = () => (
   <div className="h-screen w-screen flex flex-col items-center justify-center gap-3 bg-[#0a0b0d]">
@@ -37,6 +40,7 @@ function App() {
               <Route path="/annotate/:id" element={<AnnotatePage />} />
               <Route path="/versions/:id" element={<VersionsPage />} />
               <Route path="/analytics/:id" element={<AnalyticsPage />} />
+              <Route path="/flywheel/:id" element={<DataEnginePage />} />
             </Routes>
           </Suspense>
         </div>
