@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import { ImageOff } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getClassColor, getLaneColor, getPolygonColor } from '../../theme/tokens';
 import { BBox, LabelState, Polygon, Polyline, Sample, Waypoint } from '../../types';
 import { sampleCatmullRomSpline } from '../canvas/geometry';
@@ -14,6 +15,7 @@ function parseSampleLabel(sample: Sample): Partial<LabelState> | null {
     return {
       bboxes: sample.bboxes,
       waypoints: sample.waypoints,
+      control_points: sample.control_points,
       polylines: sample.polylines,
       polygons: sample.polygons,
     };
@@ -24,6 +26,7 @@ function parseSampleLabel(sample: Sample): Partial<LabelState> | null {
 
 export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -32,8 +35,12 @@ export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) 
     if (!ctx) return;
 
     let cancelled = false;
+    setFailed(false);
     const img = new Image();
     img.src = `/api/v1/labels/image/${encodeURIComponent(sample.filename)}`;
+    img.onerror = () => {
+      if (!cancelled) setFailed(true);
+    };
     img.onload = () => {
       if (cancelled) return;
       const natW = img.naturalWidth || 320;
@@ -103,6 +110,15 @@ export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) 
       cancelled = true;
     };
   }, [sample]);
+
+  if (failed) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-600 text-[13px]">
+        <ImageOff className="w-5 h-5" />
+        <span>Missing</span>
+      </div>
+    );
+  }
 
   return (
     <canvas

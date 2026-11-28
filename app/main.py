@@ -60,7 +60,7 @@ else:
         return {
             "status": "warning",
             "message": "NeuroPilot Labeler Pro API is running, but Frontend was not found.",
-            "hint": "Run 'npm run build' in tools/labeler/ui to enable the Premium interface.",
+            "hint": "Run 'npm run build' in ui/ to build the web interface.",
         }
 
 

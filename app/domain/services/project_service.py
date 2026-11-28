@@ -62,8 +62,8 @@ class ProjectService:
             description=description if description is not None else preset_cfg["description"],
             preset=preset_cfg["id"],
             modes=modes if modes is not None else list(preset_cfg["modes"]),
-            classes=classes if classes is not None else [],
-            commands=commands if commands is not None else list(LEGACY_DEFAULT_COMMANDS),
+            classes=classes if classes is not None else list(preset_cfg["classes"]),
+            commands=commands if commands is not None else list(preset_cfg["commands"]),
             lane_types=lane_types if lane_types is not None else list(preset_cfg["lane_types"]),
             polygon_classes=(
                 polygon_classes

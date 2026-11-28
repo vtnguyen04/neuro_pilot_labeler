@@ -1,17 +1,23 @@
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
   Eraser,
+  MoreHorizontal,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { API, ListSamplesParams } from '../api';
 import { SampleMiniPreview } from '../components/dataset/SampleMiniPreview';
 import { MainLayout } from '../components/layout/MainLayout';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { useToast } from '../components/ui/Toast';
 import { UploadModal } from '../components/UploadModal';
 import { getClassColor, WEATHER_OPTIONS } from '../theme/tokens';
 import { Project, Sample, Stats } from '../types';
@@ -20,17 +26,21 @@ const PAGE_LIMIT = 48;
 
 export const DatasetPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const projectId = id ? parseInt(id, 10) : 1;
+  const projectId = id ? parseInt(id, 10) : NaN;
   const navigate = useNavigate();
+  const { toast } = useToast();
 
   const [project, setProject] = useState<Project | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null);
   const [samples, setSamples] = useState<Sample[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
+  const [loadingSamples, setLoadingSamples] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
-  const [search, setSearch] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'labeled' | 'unlabeled'>('all');
   const [filterClass, setFilterClass] = useState<number | null>(null);
   const [filterCommand, setFilterCommand] = useState<number | null>(null);
@@ -41,10 +51,53 @@ export const DatasetPage: React.FC = () => {
 
   const [bulkMode, setBulkMode] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const [busyAction, setBusyAction] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<null | 'bulk' | 'filtered' | 'delete_project'>(
+    null
+  );
+
+  const moreRef = useRef<HTMLDivElement>(null);
+  const listAbortRef = useRef<AbortController | null>(null);
   const dragState = useRef<{ active: boolean; mode: 'add' | 'remove' | null }>({
     active: false,
     mode: null,
   });
+
+  // Debounce filename search (250ms)
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(searchInput.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, []);
+
+  const loadMeta = useCallback(async () => {
+    if (!Number.isFinite(projectId)) {
+      setMetaError('Invalid project ID.');
+      return;
+    }
+    setMetaError(null);
+    try {
+      const [proj, st] = await Promise.all([
+        API.labels.getProject(projectId),
+        API.labels.getStats(projectId),
+      ]);
+      setProject(proj);
+      setStats(st);
+    } catch (err) {
+      setMetaError(err instanceof Error ? err.message : 'Failed to load project.');
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    loadMeta();
+  }, [loadMeta]);
 
   const buildFilterParams = useCallback(
     (offset = 0): ListSamplesParams => ({
@@ -58,7 +111,7 @@ export const DatasetPage: React.FC = () => {
       has_lanes: filterLanes ?? undefined,
       has_polygons: filterPolys ?? undefined,
       weather: filterWeather || undefined,
-      search: search.trim() || undefined,
+      search: debouncedSearch || undefined,
     }),
     [
       projectId,
@@ -69,39 +122,50 @@ export const DatasetPage: React.FC = () => {
       filterLanes,
       filterPolys,
       filterWeather,
-      search,
+      debouncedSearch,
     ]
   );
 
-  const loadData = useCallback(
-    async (loadMore = false) => {
-      setLoading(true);
+  const loadSamples = useCallback(
+    async (offset = 0, append = false) => {
+      if (!Number.isFinite(projectId)) return;
+      listAbortRef.current?.abort();
+      const ac = new AbortController();
+      listAbortRef.current = ac;
+      setLoadingSamples(true);
       try {
-        const [proj, st] = await Promise.all([
-          API.labels.getProject(projectId),
-          API.labels.getStats(projectId),
-        ]);
-        setProject(proj);
-        setStats(st);
-
-        const offset = loadMore ? samples.length : 0;
-        const list = await API.labels.list(buildFilterParams(offset));
-        setSamples((prev) => (loadMore ? [...prev, ...list] : list));
+        const list = await API.labels.list(buildFilterParams(offset), ac.signal);
+        if (ac.signal.aborted) return;
+        setSamples((prev) => (append ? [...prev, ...list] : list));
         setHasMore(list.length === PAGE_LIMIT);
       } catch (err) {
-        console.error('Failed to load dataset', err);
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        toast(err instanceof Error ? err.message : 'Failed to load frames', 'error');
       } finally {
-        setLoading(false);
+        if (!ac.signal.aborted) setLoadingSamples(false);
       }
     },
-    [projectId, buildFilterParams, samples.length]
+    [projectId, buildFilterParams, toast]
   );
 
   useEffect(() => {
-    loadData(false).catch(console.error);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    loadSamples(0, false);
+  }, [loadSamples]);
+
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (filterStatus !== 'all') parts.push(`Status: ${filterStatus}`);
+    if (filterClass !== null) parts.push(`Class: ${project?.classes[filterClass] ?? filterClass}`);
+    if (filterCommand !== null) {
+      parts.push(`Command: ${project?.commands[filterCommand] ?? filterCommand}`);
+    }
+    if (filterTraj !== null) parts.push(`Trajectory: ${filterTraj ? 'Yes' : 'No'}`);
+    if (filterLanes !== null) parts.push(`Lanes: ${filterLanes ? 'Yes' : 'No'}`);
+    if (filterPolys !== null) parts.push(`Polygons: ${filterPolys ? 'Yes' : 'No'}`);
+    if (filterWeather) parts.push(`Weather: ${filterWeather}`);
+    if (debouncedSearch) parts.push(`Search: "${debouncedSearch}"`);
+    return parts;
   }, [
-    projectId,
     filterStatus,
     filterClass,
     filterCommand,
@@ -109,13 +173,109 @@ export const DatasetPage: React.FC = () => {
     filterLanes,
     filterPolys,
     filterWeather,
-    search,
+    debouncedSearch,
+    project,
   ]);
+
+  const resetFilters = () => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setFilterStatus('all');
+    setFilterClass(null);
+    setFilterCommand(null);
+    setFilterTraj(null);
+    setFilterLanes(null);
+    setFilterPolys(null);
+    setFilterWeather('');
+  };
+
+  const buildStudioUrl = (filename?: string) => {
+    const q = new URLSearchParams();
+    if (filename) q.set('file', filename);
+    if (filterStatus !== 'all') q.set('status', filterStatus);
+    if (filterClass !== null) q.set('class_id', String(filterClass));
+    if (filterCommand !== null) q.set('command', String(filterCommand));
+    if (filterTraj !== null) q.set('has_traj', String(filterTraj));
+    const qs = q.toString();
+    return `/annotate/${projectId}${qs ? `?${qs}` : ''}`;
+  };
+
+  const executeBulkDelete = async () => {
+    if (selectedFiles.size === 0) return;
+    setBusyAction(true);
+    try {
+      const res = await API.labels.deleteBatch(Array.from(selectedFiles));
+      toast(`Deleted ${res.deleted_count} selected frames.`, 'success');
+      setSelectedFiles(new Set());
+      setBulkMode(false);
+      setConfirmKind(null);
+      await Promise.all([loadMeta(), loadSamples(0, false)]);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Bulk delete failed', 'error');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const executeDeleteFiltered = async () => {
+    setBusyAction(true);
+    try {
+      const res = await API.labels.deleteByFilter(buildFilterParams(0));
+      toast(
+        `Deleted ${res.deleted_count ?? 0} frames (${res.files_removed ?? 0} files removed).`,
+        'success'
+      );
+      setConfirmKind(null);
+      await Promise.all([loadMeta(), loadSamples(0, false)]);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Filtered delete failed', 'error');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const executeDeleteProject = async () => {
+    setBusyAction(true);
+    try {
+      await API.labels.deleteProject(projectId);
+      toast(`Deleted project "${project?.name}".`, 'success');
+      navigate('/');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Project delete failed', 'error');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const parseBoolSelect = (val: string): boolean | null => (val === '' ? null : val === 'true');
+
+  if (metaError) {
+    return (
+      <MainLayout>
+        <div className="h-full flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <AlertCircle className="w-8 h-8 text-rose-400" />
+          <div>
+            <p className="text-[15px] font-semibold text-zinc-100">Dataset unavailable</p>
+            <p className="text-[13px] text-zinc-400 mt-1">{metaError}</p>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => navigate('/')} className="btn-secondary">
+              <ArrowLeft className="w-4 h-4" />
+              Projects
+            </button>
+            <button type="button" onClick={loadMeta} className="btn-primary">
+              Retry
+            </button>
+          </div>
+        </div>
+      </MainLayout>
+    );
+  }
 
   if (!stats || !project) {
     return (
       <MainLayout>
-        <div className="h-full flex items-center justify-center text-sm text-slate-400">
+        <div className="h-full flex items-center justify-center text-[13px] text-zinc-400">
           Loading dataset...
         </div>
       </MainLayout>
@@ -123,146 +283,172 @@ export const DatasetPage: React.FC = () => {
   }
 
   const progress = stats.total > 0 ? (stats.labeled / stats.total) * 100 : 0;
-
-  const handleBulkDelete = async () => {
-    if (selectedFiles.size === 0) return;
-    if (!confirm(`Delete ${selectedFiles.size} selected frames permanently?`)) return;
-    await API.labels.deleteBatch(Array.from(selectedFiles));
-    setSelectedFiles(new Set());
-    setBulkMode(false);
-    loadData(false);
-  };
-
-  const handleDeleteFiltered = async () => {
-    if (!confirm('Delete ALL frames matching the current filters?')) return;
-    if (prompt('Type DELETE to confirm:') !== 'DELETE') return;
-    const res = await API.labels.deleteByFilter(buildFilterParams(0));
-    alert(`Deleted ${res.deleted_count ?? 0} frames.`);
-    loadData(false);
-  };
-
-  const parseBoolSelect = (val: string): boolean | null =>
-    val === '' ? null : val === 'true';
+  const remaining = Math.max(0, stats.total - stats.labeled);
 
   return (
     <MainLayout>
-      <div className="p-8 space-y-6 max-w-[1600px] mx-auto">
-        <header className="flex flex-wrap justify-between items-center gap-4 pb-5 border-b border-white/10">
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="text-2xl font-semibold text-white">{project.name}</h1>
-              <span className="px-2.5 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/30 text-[13px] font-mono text-blue-300">
+      <div className="p-6 space-y-4 max-w-[1600px] mx-auto pb-20">
+        {/* Compact Header */}
+        <header className="flex flex-wrap justify-between items-center gap-3 pb-4 border-b border-white/[0.08]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-[22px] font-semibold text-zinc-100 tracking-tight truncate">
+                {project.name}
+              </h1>
+              <span className="px-2 py-0.5 rounded bg-[#14161a] border border-white/[0.1] text-[13px] font-mono text-zinc-300">
                 {project.preset}
               </span>
             </div>
-            <p className="text-sm text-slate-400 mt-1">
-              Active layers: {project.modes.join(' · ')}
+            <p className="text-[13px] text-zinc-400 mt-0.5">
+              Layers: {project.modes.join(' · ')}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => navigate(`/analytics/${projectId}`)}
-              className="px-3.5 py-2 rounded-lg border border-white/15 bg-[#171c27] hover:bg-white/10 text-sm font-medium text-slate-200 flex items-center gap-2"
+              className="btn-secondary"
             >
-              <BarChart3 className="w-4 h-4 text-blue-400" />
+              <BarChart3 className="w-4 h-4 text-zinc-400" />
               Analytics
             </button>
-            <button
-              type="button"
-              onClick={handleDeleteFiltered}
-              disabled={loading}
-              className="px-3.5 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-sm font-medium text-amber-200 flex items-center gap-2 disabled:opacity-40"
-            >
-              <Eraser className="w-4 h-4" />
-              Delete Filtered
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowUpload(true)}
-              className="px-3.5 py-2 rounded-lg border border-white/15 bg-[#171c27] hover:bg-white/10 text-sm font-medium text-white flex items-center gap-2"
-            >
+            <button type="button" onClick={() => setShowUpload(true)} className="btn-secondary">
               <Upload className="w-4 h-4" />
-              Upload Data
+              Upload
             </button>
             <button
               type="button"
-              onClick={() => navigate(`/annotate/${projectId}`)}
-              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white flex items-center gap-1.5"
+              onClick={() => navigate(buildStudioUrl())}
+              className="btn-primary"
             >
-              Open Annotate Studio
+              Open Studio
               <ArrowUpRight className="w-4 h-4" />
             </button>
-          </div>
-        </header>
 
-        {/* Summary KPI Row */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div className="studio-card p-5 space-y-3">
-            <div className="flex justify-between items-center text-[13px] text-slate-400">
-              <span>Labeling Completion</span>
-              <span className="font-mono text-emerald-400 font-semibold">
-                {progress.toFixed(1)}%
-              </span>
-            </div>
-            <div className="text-3xl font-semibold text-white font-mono">
-              {stats.labeled.toLocaleString()}{' '}
-              <span className="text-lg text-slate-400">/ {stats.total.toLocaleString()}</span>
-            </div>
-            <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
-              <div className="h-full bg-blue-500" style={{ width: `${progress}%` }} />
-            </div>
-          </div>
-
-          <div className="studio-card p-5 space-y-2">
-            <div className="text-[13px] text-slate-400">Remaining Backlog</div>
-            <div className="text-3xl font-semibold text-amber-400 font-mono">
-              {(stats.total - stats.labeled).toLocaleString()}
-            </div>
-            <p className="text-[13px] text-slate-400">
-              Unlabeled road frames ready for annotation or AI pre-labeling.
-            </p>
-          </div>
-
-          <div className="studio-card p-5 space-y-2">
-            <div className="flex justify-between text-[13px] text-slate-400">
-              <span>Object Taxonomy</span>
-              <span className="font-mono">{project.classes.length} classes</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {project.classes.slice(0, 8).map((cls, idx) => (
-                <span
-                  key={idx}
-                  className="px-2 py-0.5 rounded bg-[#0b0d12] border border-white/10 text-[13px] text-slate-200 flex items-center gap-1.5"
-                >
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: getClassColor(idx) }}
-                  />
-                  {cls}
-                </span>
-              ))}
-              {project.classes.length > 8 && (
-                <span className="px-2 py-0.5 rounded bg-[#0b0d12] border border-white/10 text-[13px] text-slate-400">
-                  +{project.classes.length - 8} more
-                </span>
+            <div className="relative" ref={moreRef}>
+              <button
+                type="button"
+                onClick={() => setMoreOpen((v) => !v)}
+                aria-label="More dataset actions"
+                className="h-8 w-8 rounded-lg border border-white/[0.1] bg-[#14161a] hover:bg-[#1b1e24] text-zinc-300 flex items-center justify-center"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+              {moreOpen && (
+                <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[#14161a] border border-white/[0.12] shadow-2xl p-1.5 z-40 text-[13px]">
+                  <button
+                    type="button"
+                    disabled={activeFilterSummary.length === 0 || loadingSamples}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setConfirmKind('filtered');
+                    }}
+                    title={
+                      activeFilterSummary.length === 0
+                        ? 'Apply at least one filter before deleting filtered frames'
+                        : 'Delete all frames matching current filters'
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg text-left text-amber-200 hover:bg-amber-500/10 flex items-center gap-2 disabled:opacity-35"
+                  >
+                    <Eraser className="w-4 h-4 text-amber-400" />
+                    <span>Delete Filtered Frames</span>
+                  </button>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setConfirmKind('delete_project');
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg text-left text-rose-300 hover:bg-rose-500/15 flex items-center gap-2"
+                  >
+                    <Trash2 className="w-4 h-4 text-rose-400" />
+                    <span>Delete Project...</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
+        </header>
+
+        {/* Compact 1-Row Summary Strip (Reclaims ~140px above the fold) */}
+        <section className="studio-card px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2.5">
+          <div className="flex items-center gap-3 min-w-[240px]">
+            <div>
+              <div className="text-[13px] text-zinc-400">Labeled</div>
+              <div className="text-[15px] font-semibold font-mono num text-zinc-100">
+                {stats.labeled.toLocaleString()}{' '}
+                <span className="text-zinc-500 font-normal">/ {stats.total.toLocaleString()}</span>
+              </div>
+            </div>
+            <div className="w-28 space-y-1">
+              <div className="flex justify-between text-[13px] font-mono num">
+                <span className="text-emerald-400">{progress.toFixed(1)}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div className="h-full bg-blue-500" style={{ width: `${progress}%` }} />
+              </div>
+            </div>
+          </div>
+
+          <div className="h-8 w-px bg-white/[0.08] hidden sm:block" />
+
+          <div>
+            <div className="text-[13px] text-zinc-400">Remaining</div>
+            <div className="text-[15px] font-semibold font-mono num text-amber-300">
+              {remaining.toLocaleString()}
+            </div>
+          </div>
+
+          <div className="h-8 w-px bg-white/[0.08] hidden md:block" />
+
+          <div className="flex-1 min-w-[220px] flex items-center gap-1.5 flex-wrap py-0.5">
+            <span className="text-[13px] text-zinc-500 shrink-0 mr-0.5">
+              Classes ({project.classes.length}):
+            </span>
+            {project.classes.map((cls, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setFilterClass(filterClass === idx ? null : idx)}
+                className={`px-2 py-0.5 rounded text-[13px] flex items-center gap-1.5 shrink-0 border transition-colors ${
+                  filterClass === idx
+                    ? 'border-blue-500/70 bg-blue-500/15 text-blue-200'
+                    : 'border-white/[0.08] bg-[#101114] text-zinc-300 hover:border-white/[0.16]'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: getClassColor(idx) }}
+                />
+                <span>{cls}</span>
+              </button>
+            ))}
+          </div>
         </section>
 
-        {/* Filter & Bulk Action Toolbar */}
-        <section className="studio-card p-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0b0d12] border border-white/15 flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-400 shrink-0" />
+        {/* Unified Filter Toolbar */}
+        <section className="studio-card p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#101114] border border-white/[0.1] flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-zinc-500 shrink-0" />
               <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Search filename..."
-                className="w-full bg-transparent text-sm text-slate-100 placeholder:text-slate-500 outline-none"
+                className="w-full bg-transparent text-[13px] text-zinc-100 placeholder:text-zinc-500 outline-none"
               />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  aria-label="Clear search"
+                  className="text-zinc-500 hover:text-zinc-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <select
@@ -270,7 +456,7 @@ export const DatasetPage: React.FC = () => {
               onChange={(e) => setFilterStatus(e.target.value as 'all' | 'labeled' | 'unlabeled')}
               className="studio-input py-1.5 text-[13px]"
             >
-              <option value="all">All Status</option>
+              <option value="all">Status: All</option>
               <option value="unlabeled">Unlabeled</option>
               <option value="labeled">Labeled</option>
             </select>
@@ -282,10 +468,10 @@ export const DatasetPage: React.FC = () => {
               }
               className="studio-input py-1.5 text-[13px]"
             >
-              <option value="">All Classes</option>
+              <option value="">Class: Any</option>
               {project.classes.map((c, i) => (
                 <option key={i} value={i}>
-                  {c}
+                  {i}: {c}
                 </option>
               ))}
             </select>
@@ -297,10 +483,10 @@ export const DatasetPage: React.FC = () => {
               }
               className="studio-input py-1.5 text-[13px]"
             >
-              <option value="">All Commands</option>
+              <option value="">Command: Any</option>
               {project.commands.map((cmd, i) => (
                 <option key={i} value={i}>
-                  {cmd}
+                  {i}: {cmd}
                 </option>
               ))}
             </select>
@@ -310,9 +496,9 @@ export const DatasetPage: React.FC = () => {
               onChange={(e) => setFilterTraj(parseBoolSelect(e.target.value))}
               className="studio-input py-1.5 text-[13px]"
             >
-              <option value="">Trajectory: Any</option>
-              <option value="true">Has Trajectory</option>
-              <option value="false">No Trajectory</option>
+              <option value="">Path: Any</option>
+              <option value="true">Has Path</option>
+              <option value="false">No Path</option>
             </select>
 
             <select
@@ -349,28 +535,35 @@ export const DatasetPage: React.FC = () => {
             </select>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-white/10">
-            <span className="text-[13px] text-slate-400">
-              Showing {samples.length} loaded frames
-            </span>
-            <div className="flex items-center gap-2">
-              {bulkMode && selectedFiles.size > 0 && (
-                <button
-                  type="button"
-                  onClick={handleBulkDelete}
-                  className="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-[13px] font-medium text-rose-200 flex items-center gap-1.5"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete ({selectedFiles.size})
-                </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+            <div className="flex items-center gap-2.5 text-[13px] text-zinc-400">
+              <span className="num">
+                {loadingSamples ? 'Loading...' : `${samples.length} loaded frames`}
+              </span>
+              {activeFilterSummary.length > 0 && (
+                <>
+                  <span className="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 font-mono num">
+                    {activeFilterSummary.length} active
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="text-zinc-300 hover:text-white underline underline-offset-2"
+                  >
+                    Reset filters
+                  </button>
+                </>
               )}
+            </div>
+
+            <div className="flex items-center gap-2">
               {bulkMode && (
                 <button
                   type="button"
                   onClick={() => setSelectedFiles(new Set(samples.map((s) => s.filename)))}
-                  className="px-3 py-1.5 rounded-lg border border-white/15 text-[13px] text-slate-200 hover:bg-white/5"
+                  className="btn-secondary py-1"
                 >
-                  Select Visible
+                  Select Visible ({samples.length})
                 </button>
               )}
               <button
@@ -379,11 +572,7 @@ export const DatasetPage: React.FC = () => {
                   setBulkMode((b) => !b);
                   setSelectedFiles(new Set());
                 }}
-                className={`px-3 py-1.5 rounded-lg text-[13px] font-medium border ${
-                  bulkMode
-                    ? 'border-blue-500 bg-blue-500/15 text-blue-200'
-                    : 'border-white/15 text-slate-300 hover:bg-white/5'
-                }`}
+                className={bulkMode ? 'btn-primary py-1' : 'btn-secondary py-1'}
               >
                 {bulkMode ? 'Done Selecting' : 'Bulk Select'}
               </button>
@@ -392,98 +581,195 @@ export const DatasetPage: React.FC = () => {
         </section>
 
         {/* Frame Grid */}
-        <section
-          className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4"
-          onPointerLeave={() => {
-            dragState.current = { active: false, mode: null };
-          }}
-          onPointerUp={() => {
-            dragState.current = { active: false, mode: null };
-          }}
-        >
-          {samples.map((s) => {
-            const isSelected = selectedFiles.has(s.filename);
-            return (
-              <div
-                key={s.filename}
-                onClick={() => {
-                  if (!bulkMode) {
-                    navigate(`/annotate/${projectId}?file=${encodeURIComponent(s.filename)}`);
-                  }
-                }}
-                onPointerDown={(e) => {
-                  if (!bulkMode) return;
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                  const mode = isSelected ? 'remove' : 'add';
-                  dragState.current = { active: true, mode };
-                  setSelectedFiles((prev) => {
-                    const next = new Set(prev);
-                    if (mode === 'add') next.add(s.filename);
-                    else next.delete(s.filename);
-                    return next;
-                  });
-                }}
-                onPointerEnter={() => {
-                  if (!bulkMode || !dragState.current.active || !dragState.current.mode) return;
-                  const mode = dragState.current.mode;
-                  setSelectedFiles((prev) => {
-                    const next = new Set(prev);
-                    if (mode === 'add') next.add(s.filename);
-                    else next.delete(s.filename);
-                    return next;
-                  });
-                }}
-                className={`flex flex-col rounded-xl overflow-hidden bg-[#11151d] border group cursor-pointer transition-all ${
-                  bulkMode && isSelected
-                    ? 'border-blue-500 ring-2 ring-blue-500/60 scale-[0.98]'
-                    : 'border-white/10 hover:border-blue-500/50'
-                }`}
+        {samples.length === 0 && !loadingSamples ? (
+          <div className="py-16 rounded-xl border border-dashed border-white/[0.1] bg-[#14161a]/40 text-center space-y-2">
+            <p className="text-[14px] font-medium text-zinc-200">No frames found</p>
+            <p className="text-[13px] text-zinc-400">
+              {activeFilterSummary.length > 0
+                ? 'Try relaxing one of your active filters.'
+                : 'Upload camera images, video, or a 3D driving log to populate this project.'}
+            </p>
+            {activeFilterSummary.length === 0 && (
+              <button
+                type="button"
+                onClick={() => setShowUpload(true)}
+                className="btn-primary mt-2"
               >
-                <div className="relative aspect-[4/3] w-full bg-[#080a0f] flex items-center justify-center overflow-hidden">
-                  {bulkMode && (
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      readOnly
-                      className="absolute top-2 left-2 z-10 w-4 h-4 accent-blue-500"
-                    />
-                  )}
-                  <SampleMiniPreview sample={s} />
-                  {s.is_labeled && (
-                    <div className="absolute top-2 right-2 p-1 rounded-md bg-emerald-500 text-slate-950 shadow">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    </div>
-                  )}
+                <Upload className="w-4 h-4" />
+                Upload Data
+              </button>
+            )}
+          </div>
+        ) : (
+          <section
+            style={{ touchAction: bulkMode ? 'none' : 'auto' }}
+            className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5"
+            onPointerLeave={() => {
+              dragState.current = { active: false, mode: null };
+            }}
+            onPointerUp={() => {
+              dragState.current = { active: false, mode: null };
+            }}
+          >
+            {samples.map((s) => {
+              const isSelected = selectedFiles.has(s.filename);
+              return (
+                <div
+                  key={s.filename}
+                  onClick={() => {
+                    if (!bulkMode) {
+                      navigate(buildStudioUrl(s.filename));
+                    }
+                  }}
+                  onPointerDown={(e) => {
+                    if (!bulkMode) return;
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    const nextMode = isSelected ? 'remove' : 'add';
+                    dragState.current = { active: true, mode: nextMode };
+                    setSelectedFiles((prev) => {
+                      const next = new Set(prev);
+                      if (nextMode === 'add') next.add(s.filename);
+                      else next.delete(s.filename);
+                      return next;
+                    });
+                  }}
+                  onPointerEnter={() => {
+                    if (!bulkMode || !dragState.current.active || !dragState.current.mode) return;
+                    const dragMode = dragState.current.mode;
+                    setSelectedFiles((prev) => {
+                      const next = new Set(prev);
+                      if (dragMode === 'add') next.add(s.filename);
+                      else next.delete(s.filename);
+                      return next;
+                    });
+                  }}
+                  className={`flex flex-col rounded-lg overflow-hidden bg-[#14161a] border group cursor-pointer transition-all select-none ${
+                    bulkMode && isSelected
+                      ? 'border-blue-500 ring-2 ring-blue-500/50 scale-[0.985]'
+                      : 'border-white/[0.08] hover:border-white/[0.22]'
+                  }`}
+                >
+                  <div className="relative aspect-[4/3] w-full bg-[#0a0b0d] flex items-center justify-center overflow-hidden">
+                    {bulkMode && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        readOnly
+                        aria-label={`Select ${s.filename}`}
+                        className="absolute top-2 left-2 z-10 w-4 h-4 accent-blue-500 pointer-events-none"
+                      />
+                    )}
+                    <SampleMiniPreview sample={s} />
+                    {s.is_labeled && (
+                      <div
+                        className="absolute top-2 right-2 p-0.5 rounded-full bg-emerald-500 text-zinc-950 shadow"
+                        title="Labeled"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="px-2.5 py-1.5 bg-[#101114] border-t border-white/[0.07] shrink-0">
+                    <p
+                      className="text-[13px] font-mono text-zinc-300 truncate"
+                      title={s.filename}
+                    >
+                      {s.filename}
+                    </p>
+                  </div>
                 </div>
-                <div className="px-2.5 py-1.5 bg-[#0b0d12] border-t border-white/10 shrink-0">
-                  <p className="text-[13px] font-mono text-slate-200 truncate">{s.filename}</p>
-                </div>
-              </div>
-            );
-          })}
-        </section>
+              );
+            })}
+          </section>
+        )}
 
         {hasMore && (
-          <div className="flex justify-center pt-4 pb-8">
+          <div className="flex justify-center pt-2">
             <button
               type="button"
-              onClick={() => loadData(true)}
-              disabled={loading}
-              className="px-6 py-2.5 rounded-lg border border-white/15 bg-[#171c27] hover:bg-white/10 text-sm font-medium text-white disabled:opacity-40"
+              onClick={() => loadSamples(samples.length, true)}
+              disabled={loadingSamples}
+              className="btn-secondary px-5 py-2"
             >
-              {loading ? 'Loading more frames...' : 'Load More Frames'}
+              {loadingSamples ? 'Loading more...' : 'Load More Frames'}
             </button>
           </div>
         )}
       </div>
 
+      {/* Floating Bottom Bulk Selection Bar */}
+      {bulkMode && selectedFiles.size > 0 && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-[#14161a]/95 border border-white/[0.15] backdrop-blur-md shadow-[0_12px_36px_rgba(0,0,0,0.65)] flex items-center gap-3 text-[13px]">
+          <span className="font-mono num text-zinc-100 font-medium">
+            {selectedFiles.size} selected
+          </span>
+          <span className="w-px h-4 bg-white/[0.12]" />
+          <button
+            type="button"
+            onClick={() => setSelectedFiles(new Set())}
+            className="text-zinc-400 hover:text-zinc-100"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmKind('bulk')}
+            className="btn-danger py-1 rounded-full"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Delete ({selectedFiles.size})
+          </button>
+        </div>
+      )}
+
       {showUpload && (
         <UploadModal
           projectId={projectId}
           onClose={() => setShowUpload(false)}
-          onSuccess={() => loadData(false)}
+          onSuccess={() => {
+            loadMeta();
+            loadSamples(0, false);
+          }}
         />
       )}
+
+      <ConfirmDialog
+        open={confirmKind === 'bulk'}
+        title="Delete Selected Frames"
+        description={`Permanently delete ${selectedFiles.size} selected frames and their unreferenced image files?`}
+        confirmLabel={`Delete ${selectedFiles.size} Frames`}
+        variant="danger"
+        busy={busyAction}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={executeBulkDelete}
+      />
+
+      <ConfirmDialog
+        open={confirmKind === 'filtered'}
+        title="Delete All Filtered Frames"
+        description="This permanently deletes every frame in this project matching the active filters below:"
+        details={activeFilterSummary}
+        requireText="DELETE"
+        confirmLabel="Delete Matching Frames"
+        variant="danger"
+        busy={busyAction}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={executeDeleteFiltered}
+      />
+
+      <ConfirmDialog
+        open={confirmKind === 'delete_project'}
+        title="Delete Entire Project"
+        description={`Permanently delete "${project.name}" and all ${stats.total.toLocaleString()} samples?`}
+        requireText="DELETE"
+        confirmLabel="Delete Project"
+        variant="danger"
+        busy={busyAction}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={executeDeleteProject}
+      />
     </MainLayout>
   );
 };

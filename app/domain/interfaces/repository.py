@@ -29,7 +29,9 @@ class IProjectRepository(ABC):
 
 class IVersionRepository(ABC):
     @abstractmethod
-    def create_version(self, name: str, description: str, project_id: int, path: str) -> int:
+    def create_version(
+        self, name: str, description: str, project_id: int, path: str, export_format: str = "yolo_e2e"
+    ) -> int:
         pass
 
     @abstractmethod
@@ -65,7 +67,29 @@ class ISampleRepository(ABC):
         class_id: int | None = None,
         command: int | None = None,
         has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
     ) -> list[Sample]:
+        pass
+
+    @abstractmethod
+    def find_matching_filenames(
+        self,
+        is_labeled: bool | None = None,
+        split: str | None = None,
+        project_id: int | None = None,
+        class_id: int | None = None,
+        command: int | None = None,
+        has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
+    ) -> list[str]:
         pass
 
     @abstractmethod
@@ -89,6 +113,18 @@ class ISampleRepository(ABC):
         pass
 
     @abstractmethod
+    def delete_unlabeled_samples(self, project_id: int | None = None) -> int:
+        pass
+
+    @abstractmethod
+    def duplicate_sample(self, filename: str, new_filename: str) -> None:
+        pass
+
+    @abstractmethod
+    def reset_label(self, filename: str) -> None:
+        pass
+
+    @abstractmethod
     def count_references_to_path(self, image_path: str) -> int:
         pass
 
@@ -106,6 +142,10 @@ class ISampleRepository(ABC):
 
     @abstractmethod
     def update_raw_sample_data(self, sample_id: int, raw_data_str: str) -> None:
+        pass
+
+    @abstractmethod
+    def bulk_update_raw_sample_data(self, updates: list[tuple[str, int]]) -> None:
         pass
 
     @abstractmethod

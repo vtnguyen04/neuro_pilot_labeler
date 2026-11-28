@@ -1,3 +1,4 @@
+import { AlertCircle, Eye, EyeOff, Minus, Plus, RefreshCw } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCanvasTransform } from '../../hooks/useCanvasTransform';
 import { getLaneColor, getPolygonColor } from '../../theme/tokens';
@@ -9,7 +10,14 @@ import {
   ToolMode,
   Waypoint,
 } from '../../types';
-import { clamp01, sampleCatmullRomSpline } from './geometry';
+import {
+  clamp01,
+  distPx,
+  handleCursorClass,
+  hitTestResizeHandlePx,
+  ResizeHandle,
+  sampleCatmullRomSpline,
+} from './geometry';
 import { applyDragUpdate, DragState, resolveCanvasPointerDown } from './interactions';
 import { QuickClassPicker } from './QuickClassPicker';
 import {
@@ -25,11 +33,14 @@ interface AnnotatorCanvasProps {
   labelData: LabelState;
   mode: ToolMode;
   visibility: LayerVisibility;
+  onToggleLayer: (key: keyof LayerVisibility) => void;
   selection: CanvasSelection;
   onSelect: (sel: CanvasSelection) => void;
-  onUpdate: (patch: Partial<LabelState>) => void;
+  onUpdate: (patch: Partial<LabelState>, options?: { recordHistory?: boolean }) => void;
+  onBeginDragSnapshot: () => void;
   classNames: string[];
   activeClassId: number;
+  onChangeClassId: (id: number) => void;
   activeLaneType: string;
   activeLaneStyle: string;
   activePolygonIdx: number;
@@ -37,18 +48,31 @@ interface AnnotatorCanvasProps {
   numWaypoints?: number;
   depthOverlaySrc?: string | null;
   depthOpacity?: number;
+  onChangeDepthOpacity?: (val: number) => void;
+  modalOpen?: boolean;
+  pickerTriggerToken?: number;
 }
+
+const LAYER_PILLS: { key: keyof LayerVisibility; label: string; dot: string }[] = [
+  { key: 'bboxes', label: 'Box', dot: 'bg-blue-500' },
+  { key: 'lanes', label: 'Lane', dot: 'bg-sky-400' },
+  { key: 'polygons', label: 'Area', dot: 'bg-cyan-400' },
+  { key: 'trajectory', label: 'Path', dot: 'bg-emerald-500' },
+];
 
 export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
   imageSrc,
   labelData,
   mode,
   visibility,
+  onToggleLayer,
   selection,
   onSelect,
   onUpdate,
+  onBeginDragSnapshot,
   classNames,
   activeClassId,
+  onChangeClassId,
   activeLaneType,
   activeLaneStyle,
   activePolygonIdx,
@@ -56,63 +80,155 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
   numWaypoints = 33,
   depthOverlaySrc,
   depthOpacity = 0.45,
+  onChangeDepthOpacity,
+  modalOpen = false,
+  pickerTriggerToken = 0,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [imgError, setImgError] = useState(false);
+  const [imgReloadKey, setImgReloadKey] = useState(0);
   const [depthImg, setDepthImg] = useState<HTMLImageElement | null>(null);
-  const { transform, setTransform, handleZoom, handlePan } = useCanvasTransform();
+  const [containerSize, setContainerSize] = useState({ w: 800, h: 600 });
+
+  const { transform, handleZoom, zoomToFactor, handlePan, resetTransform } = useCanvasTransform();
 
   const [drag, setDrag] = useState<DragState | null>(null);
   const [boxStart, setBoxStart] = useState<Waypoint | null>(null);
   const [draftPoints, setDraftPoints] = useState<Waypoint[]>([]);
   const [cursor, setCursor] = useState<Waypoint>({ x: 0.5, y: 0.5 });
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [hoverHandle, setHoverHandle] = useState<ResizeHandle | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [newlyCreatedIdx, setNewlyCreatedIdx] = useState<number | null>(null);
 
+  // Refs for fresh values inside global mouse listeners without re-binding every pixel
+  const dragRef = useRef<DragState | null>(null);
+  const boxStartRef = useRef<Waypoint | null>(null);
+  const labelDataRef = useRef(labelData);
+  dragRef.current = drag;
+  boxStartRef.current = boxStart;
+  labelDataRef.current = labelData;
+
+  // Reset transient drawing state on mode/image switch
   useEffect(() => {
     setDraftPoints([]);
     setBoxStart(null);
+    setPickerOpen(false);
+    setNewlyCreatedIdx(null);
   }, [mode, imageSrc]);
 
+  // Close picker when selection is cleared or not a bbox
   useEffect(() => {
-    const el = new Image();
-    el.src = imageSrc;
-    el.onload = () => {
-      setImg(el);
-      setTransform({ scale: 1, x: 0, y: 0 });
-    };
-  }, [imageSrc, setTransform]);
+    if (selection.kind !== 'bbox' || selection.index === null) {
+      setPickerOpen(false);
+      setNewlyCreatedIdx(null);
+    }
+  }, [selection]);
 
+  // Explicit external trigger (C hotkey in AnnotatePage)
+  useEffect(() => {
+    if (pickerTriggerToken > 0 && selection.kind === 'bbox' && selection.index !== null) {
+      setPickerOpen(true);
+    }
+  }, [pickerTriggerToken, selection]);
+
+  // ResizeObserver on container so canvas scales smoothly on window resize / filmstrip toggle
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const sync = () => {
+      setContainerSize({
+        w: Math.max(1, Math.floor(el.clientWidth)),
+        h: Math.max(1, Math.floor(el.clientHeight)),
+      });
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Load main frame image safely with cancellation & error state
+  useEffect(() => {
+    let cancelled = false;
+    setImgError(false);
+    setImg(null);
+    const el = new Image();
+    el.onload = () => {
+      if (cancelled) return;
+      setImg(el);
+      resetTransform();
+    };
+    el.onerror = () => {
+      if (cancelled) return;
+      setImg(null);
+      setImgError(true);
+    };
+    el.src = imgReloadKey > 0 ? `${imageSrc}?retry=${imgReloadKey}` : imageSrc;
+    return () => {
+      cancelled = true;
+    };
+  }, [imageSrc, imgReloadKey, resetTransform]);
+
+  // Load optional Scene3D depth overlay
   useEffect(() => {
     if (!depthOverlaySrc) {
       setDepthImg(null);
       return;
     }
+    let cancelled = false;
     const el = new Image();
+    el.onload = () => {
+      if (!cancelled) setDepthImg(el);
+    };
     el.src = depthOverlaySrc;
-    el.onload = () => setDepthImg(el);
+    return () => {
+      cancelled = true;
+    };
   }, [depthOverlaySrc]);
 
+  // Fitted CSS pixel dimensions of the image canvas inside container
+  const cssSize = useMemo(() => {
+    if (!img || img.naturalWidth === 0 || img.naturalHeight === 0) {
+      return { w: containerSize.w, h: containerSize.h };
+    }
+    const pad = 16;
+    const availW = Math.max(1, containerSize.w - pad);
+    const availH = Math.max(1, containerSize.h - pad);
+    const ratio = img.naturalWidth / img.naturalHeight;
+    let cw = availW;
+    let ch = cw / ratio;
+    if (ch > availH) {
+      ch = availH;
+      cw = ch * ratio;
+    }
+    return { w: Math.max(1, Math.floor(cw)), h: Math.max(1, Math.floor(ch)) };
+  }, [img, containerSize]);
+
   const toWorld = useCallback(
-    (clientX: number, clientY: number): Waypoint => {
-      if (!canvasRef.current) return { x: 0, y: 0 };
-      const rect = canvasRef.current.getBoundingClientRect();
+    (clientX: number, clientY: number, clamp = true): Waypoint => {
+      const canvas = canvasRef.current;
+      if (!canvas) return { x: 0.5, y: 0.5 };
+      const rect = canvas.getBoundingClientRect();
       const lx = (clientX - rect.left - transform.x) / transform.scale;
       const ly = (clientY - rect.top - transform.y) / transform.scale;
-      return {
-        x: clamp01(lx / Math.max(canvasRef.current.width, 1)),
-        y: clamp01(ly / Math.max(canvasRef.current.height, 1)),
-      };
+      const wx = lx / Math.max(cssSize.w, 1);
+      const wy = ly / Math.max(cssSize.h, 1);
+      return clamp ? { x: clamp01(wx), y: clamp01(wy) } : { x: wx, y: wy };
     },
-    [transform]
+    [transform, cssSize]
   );
 
   const commitDraft = useCallback(() => {
     if (mode === 'lane' && draftPoints.length >= 2) {
+      const uid = `lane_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       onUpdate({
         polylines: [
           ...labelData.polylines,
           {
-            id: `lane_${Date.now()}`,
+            id: uid,
             points: draftPoints,
             lane_type: activeLaneType,
             style: activeLaneStyle,
@@ -121,11 +237,12 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       });
       onSelect({ kind: 'lane', index: labelData.polylines.length });
     } else if (mode === 'polygon' && draftPoints.length >= 3) {
+      const uid = `poly_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       onUpdate({
         polygons: [
           ...labelData.polygons,
           {
-            id: `poly_${Date.now()}`,
+            id: uid,
             points: draftPoints,
             category: activePolygonIdx,
             label: polygonClasses[activePolygonIdx] || `region_${activePolygonIdx}`,
@@ -148,49 +265,56 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     onSelect,
   ]);
 
+  // Allocate DPR-scaled backing store ONLY when cssSize or DPR changes
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !img) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(cssSize.w * dpr));
+    const targetH = Math.max(1, Math.round(cssSize.h * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    canvas.style.width = `${cssSize.w}px`;
+    canvas.style.height = `${cssSize.h}px`;
+  }, [cssSize, img]);
+
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!img || !canvas || !canvas.parentElement) return;
+    if (!img || !canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const parent = canvas.parentElement;
-    const ratio = img.width / img.height;
-    let cw = parent.clientWidth;
-    let ch = cw / ratio;
-    if (ch > parent.clientHeight) {
-      ch = parent.clientHeight;
-      cw = ch * ratio;
-    }
-    canvas.width = Math.max(1, Math.floor(cw));
-    canvas.height = Math.max(1, Math.floor(ch));
+    const dpr = canvas.width / Math.max(cssSize.w, 1);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssSize.w, cssSize.h);
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.translate(transform.x, transform.y);
     ctx.scale(transform.scale, transform.scale);
 
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, cssSize.w, cssSize.h);
     if (visibility.depth && depthImg) {
       ctx.save();
       ctx.globalAlpha = depthOpacity;
-      ctx.drawImage(depthImg, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(depthImg, 0, 0, cssSize.w, cssSize.h);
       ctx.restore();
     }
 
     if (visibility.polygons) {
-      drawPolygons(ctx, labelData.polygons, canvas.width, canvas.height, transform.scale, selection);
+      drawPolygons(ctx, labelData.polygons, cssSize.w, cssSize.h, transform.scale, selection);
     }
     if (visibility.lanes) {
-      drawLanes(ctx, labelData.polylines, canvas.width, canvas.height, transform.scale, selection);
+      drawLanes(ctx, labelData.polylines, cssSize.w, cssSize.h, transform.scale, selection);
     }
     if (visibility.trajectory) {
       drawTrajectory(
         ctx,
         labelData.waypoints,
         labelData.control_points,
-        canvas.width,
-        canvas.height,
+        cssSize.w,
+        cssSize.h,
         transform.scale
       );
     }
@@ -198,8 +322,8 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       drawBBoxes(
         ctx,
         labelData.bboxes,
-        canvas.width,
-        canvas.height,
+        cssSize.w,
+        cssSize.h,
         transform.scale,
         classNames,
         selection
@@ -209,16 +333,15 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     if (boxStart) {
       ctx.save();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2 / transform.scale;
+      ctx.lineWidth = 1.8 / transform.scale;
       ctx.setLineDash([6 / transform.scale, 4 / transform.scale]);
-      const x = Math.min(boxStart.x, cursor.x) * canvas.width;
-      const y = Math.min(boxStart.y, cursor.y) * canvas.height;
-      ctx.strokeRect(
-        x,
-        y,
-        Math.abs(cursor.x - boxStart.x) * canvas.width,
-        Math.abs(cursor.y - boxStart.y) * canvas.height
-      );
+      const x = Math.min(boxStart.x, cursor.x) * cssSize.w;
+      const y = Math.min(boxStart.y, cursor.y) * cssSize.h;
+      const bw = Math.abs(cursor.x - boxStart.x) * cssSize.w;
+      const bh = Math.abs(cursor.y - boxStart.y) * cssSize.h;
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.14)';
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeRect(x, y, bw, bh);
       ctx.restore();
     }
 
@@ -229,26 +352,30 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
         ctx,
         draftPoints,
         cursor,
-        canvas.width,
-        canvas.height,
+        cssSize.w,
+        cssSize.h,
         transform.scale,
         color,
         mode === 'polygon'
       );
     }
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-    ctx.lineWidth = 1 / transform.scale;
-    ctx.beginPath();
-    ctx.moveTo(cursor.x * canvas.width, 0);
-    ctx.lineTo(cursor.x * canvas.width, canvas.height);
-    ctx.moveTo(0, cursor.y * canvas.height);
-    ctx.lineTo(canvas.width, cursor.y * canvas.height);
-    ctx.stroke();
+    // Subtle precision crosshair only in drawing modes
+    if (!spacePressed && mode !== 'select' && !drag) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 1 / transform.scale;
+      ctx.beginPath();
+      ctx.moveTo(cursor.x * cssSize.w, 0);
+      ctx.lineTo(cursor.x * cssSize.w, cssSize.h);
+      ctx.moveTo(0, cursor.y * cssSize.h);
+      ctx.lineTo(cssSize.w, cursor.y * cssSize.h);
+      ctx.stroke();
+    }
 
     ctx.restore();
   }, [
     img,
+    cssSize,
     depthImg,
     depthOpacity,
     visibility,
@@ -262,6 +389,8 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     mode,
     activeLaneType,
     activePolygonIdx,
+    spacePressed,
+    drag,
   ]);
 
   useEffect(() => {
@@ -269,18 +398,23 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
   }, [draw]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    const world = toWorld(e.clientX, e.clientY);
-    if (e.altKey || e.button === 1) {
+    setPickerOpen(false);
+    setNewlyCreatedIdx(null);
+
+    if (spacePressed || e.altKey || e.button === 1) {
+      e.preventDefault();
       setDrag({ type: 'pan', startX: e.clientX, startY: e.clientY });
       return;
     }
-    const hitR = 0.02 / transform.scale;
+
+    const world = toWorld(e.clientX, e.clientY);
+
     if (e.button === 2) {
       if (draftPoints.length > 0) {
         commitDraft();
-      } else if (mode === 'trajectory' && labelData.control_points.length > 0) {
+      } else if (mode === 'trajectory' && visibility.trajectory && labelData.control_points.length > 0) {
         const ci = labelData.control_points.findIndex(
-          (p) => Math.hypot(p.x - world.x, p.y - world.y) < hitR * 1.2
+          (p) => distPx(p, world, cssSize.w, cssSize.h, transform.scale) < 12
         );
         if (ci !== -1) {
           const nextCtrls = labelData.control_points.filter((_, idx) => idx !== ci);
@@ -293,65 +427,134 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       return;
     }
 
+    if (e.button !== 0) return;
+
     const outcome = resolveCanvasPointerDown(
       mode,
       world,
-      e.clientX,
-      e.clientY,
-      hitR,
+      cssSize.w,
+      cssSize.h,
+      transform.scale,
       labelData,
       selection,
       draftPoints,
+      visibility,
       numWaypoints
     );
+
     if (outcome.commitDraft) commitDraft();
     if (outcome.selection !== undefined) onSelect(outcome.selection);
-    if (outcome.patch) onUpdate(outcome.patch);
+    if (outcome.drag && outcome.drag.type !== 'pan') {
+      // Snapshot ONCE before continuous mousemove updates begin
+      onBeginDragSnapshot();
+    }
+    if (outcome.patch) {
+      onUpdate(outcome.patch, { recordHistory: !outcome.drag });
+    }
     if (outcome.drag) setDrag(outcome.drag);
-    if (outcome.addDraftPoint) setDraftPoints((prev) => [...prev, outcome.addDraftPoint!]);
+    if (outcome.addDraftPoint) {
+      setDraftPoints((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && distPx(last, outcome.addDraftPoint!, cssSize.w, cssSize.h, transform.scale) < 5) {
+          return prev;
+        }
+        return [...prev, outcome.addDraftPoint!];
+      });
+    }
     if (outcome.startBox) setBoxStart(outcome.startBox);
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (draftPoints.length > 0) {
+      commitDraft();
+      return;
+    }
+    if (visibility.bboxes) {
+      const world = toWorld(e.clientX, e.clientY);
+      const hitIdx = labelData.bboxes.reduce((best, b, idx) => {
+        const inside =
+          Math.abs(b.cx - world.x) <= b.w / 2 && Math.abs(b.cy - world.y) <= b.h / 2;
+        if (!inside) return best;
+        if (best === -1) return idx;
+        return b.w * b.h < labelData.bboxes[best].w * labelData.bboxes[best].h ? idx : best;
+      }, -1);
+      if (hitIdx !== -1) {
+        onSelect({ kind: 'bbox', index: hitIdx });
+        setNewlyCreatedIdx(null);
+        setPickerOpen(true);
+      }
+    }
   };
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
+      const curDrag = dragRef.current;
       const world = toWorld(e.clientX, e.clientY);
       setCursor(world);
-      if (!drag) return;
 
-      if (drag.type === 'pan') {
-        handlePan(e.clientX - drag.startX, e.clientY - drag.startY);
-        setDrag({ type: 'pan', startX: e.clientX, startY: e.clientY });
+      if (!curDrag) {
+        if (
+          visibility.bboxes &&
+          selection.kind === 'bbox' &&
+          selection.index !== null &&
+          labelDataRef.current.bboxes[selection.index]
+        ) {
+          const h = hitTestResizeHandlePx(
+            world,
+            labelDataRef.current.bboxes[selection.index],
+            cssSize.w,
+            cssSize.h,
+            transform.scale,
+            9
+          );
+          setHoverHandle(h);
+        } else {
+          setHoverHandle(null);
+        }
         return;
       }
 
-      const prevWorld =
-        drag.type === 'bbox_move' ? toWorld(drag.startX, drag.startY) : world;
-      const patch = applyDragUpdate(drag, world, prevWorld, labelData, numWaypoints);
-      if (patch) onUpdate(patch);
-      if (drag.type === 'bbox_move') {
-        setDrag({ ...drag, startX: e.clientX, startY: e.clientY });
+      if (curDrag.type === 'pan') {
+        handlePan(e.clientX - curDrag.startX, e.clientY - curDrag.startY);
+        const nextPan: DragState = { type: 'pan', startX: e.clientX, startY: e.clientY };
+        dragRef.current = nextPan;
+        setDrag(nextPan);
+        return;
       }
+
+      const unclampedWorld = curDrag.type === 'bbox_move' ? toWorld(e.clientX, e.clientY, false) : world;
+      const patch = applyDragUpdate(curDrag, unclampedWorld, labelDataRef.current, numWaypoints);
+      if (patch) onUpdate(patch, { recordHistory: false });
     };
 
-    const onUp = () => {
-      if (boxStart) {
-        const w = Math.abs(cursor.x - boxStart.x);
-        const h = Math.abs(cursor.y - boxStart.y);
-        if (w > 0.005 && h > 0.005) {
+    const onUp = (e: MouseEvent) => {
+      const start = boxStartRef.current;
+      if (start) {
+        const end = toWorld(e.clientX, e.clientY);
+        const w = Math.abs(end.x - start.x);
+        const h = Math.abs(end.y - start.y);
+        if (w > 0.0015 && h > 0.0015) {
           const created: BBox = {
-            cx: (boxStart.x + cursor.x) / 2,
-            cy: (boxStart.y + cursor.y) / 2,
+            cx: (start.x + end.x) / 2,
+            cy: (start.y + end.y) / 2,
             w,
             h,
             category: activeClassId,
-            id: `box_${Date.now()}`,
+            id: `box_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           };
-          onUpdate({ bboxes: [...labelData.bboxes, created] });
-          onSelect({ kind: 'bbox', index: labelData.bboxes.length });
+          const newIdx = labelDataRef.current.bboxes.length;
+          onUpdate({ bboxes: [...labelDataRef.current.bboxes, created] });
+          onSelect({ kind: 'bbox', index: newIdx });
+          setNewlyCreatedIdx(newIdx);
+          if (classNames.length > 0) setPickerOpen(true);
         }
+        boxStartRef.current = null;
         setBoxStart(null);
       }
-      setDrag(null);
+      if (dragRef.current) {
+        dragRef.current = null;
+        setDrag(null);
+      }
     };
 
     window.addEventListener('mousemove', onMove);
@@ -360,65 +563,181 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [drag, boxStart, cursor, labelData, activeClassId, numWaypoints, toWorld, handlePan, onUpdate, onSelect]);
+  }, [
+    toWorld,
+    handlePan,
+    onUpdate,
+    onSelect,
+    activeClassId,
+    classNames.length,
+    numWaypoints,
+    visibility.bboxes,
+    selection,
+    cssSize,
+    transform.scale,
+  ]);
 
+  // Canvas-specific keys: Space pan, 0 fit-zoom, Enter commit draft, Backspace undo draft point, Esc cancel
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = document.activeElement?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT') return;
+    const isTypingTarget = () => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+      if (tag === 'INPUT') {
+        const t = (el as HTMLInputElement).type;
+        return t !== 'checkbox' && t !== 'radio' && t !== 'range' && t !== 'button';
+      }
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (modalOpen || isTypingTarget()) return;
+
+      if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
+      if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        resetTransform();
+        return;
+      }
       if (e.key === 'Enter' && draftPoints.length > 0) {
         e.preventDefault();
         commitDraft();
-      } else if (e.key === 'Escape') {
-        setDraftPoints([]);
-        setBoxStart(null);
+        return;
+      }
+      if ((e.key === 'Backspace' || e.key === 'Delete') && draftPoints.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setDraftPoints((prev) => prev.slice(0, -1));
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (draftPoints.length > 0) {
+          setDraftPoints([]);
+          return;
+        }
+        if (boxStart) {
+          setBoxStart(null);
+          return;
+        }
+        if (pickerOpen && newlyCreatedIdx !== null && labelData.bboxes[newlyCreatedIdx]) {
+          // Restore dc93af4 behavior: Esc right after drawing cancels the accidental box
+          onUpdate({ bboxes: labelData.bboxes.filter((_, i) => i !== newlyCreatedIdx) });
+          setNewlyCreatedIdx(null);
+          setPickerOpen(false);
+          onSelect({ kind: null, index: null });
+          return;
+        }
+        if (pickerOpen) {
+          setPickerOpen(false);
+          return;
+        }
         onSelect({ kind: null, index: null });
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [draftPoints.length, commitDraft, onSelect]);
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    const onBlur = () => setSpacePressed(false);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    modalOpen,
+    draftPoints.length,
+    boxStart,
+    pickerOpen,
+    newlyCreatedIdx,
+    labelData.bboxes,
+    commitDraft,
+    onSelect,
+    onUpdate,
+    resetTransform,
+  ]);
+
+  // Wheel zoom anchored strictly to canvasRef bounding rect (zero letterbox drift)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if ((e.target as HTMLElement)?.closest('.studio-scrollbar')) return;
       e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      handleZoom(e.deltaY, e.clientX - rect.left, e.clientY - rect.top);
+      const canvas = canvasRef.current;
+      const rect = canvas ? canvas.getBoundingClientRect() : el.getBoundingClientRect();
+      handleZoom(e.deltaY, e.clientX - rect.left, e.clientY - rect.top, e.deltaMode);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, [handleZoom]);
 
   const pickerPos = useMemo(() => {
-    if (selection.kind !== 'bbox' || selection.index === null || !canvasRef.current) return null;
-    const box = labelData.bboxes[selection.index];
-    if (!box) return null;
+    if (!pickerOpen || drag || selection.kind !== 'bbox' || selection.index === null) return null;
     const canvas = canvasRef.current;
-    const vx = (box.cx + box.w / 2) * canvas.width * transform.scale + transform.x + canvas.offsetLeft;
-    const vy = (box.cy - box.h / 2) * canvas.height * transform.scale + transform.y + canvas.offsetTop;
-    return { x: vx + 12, y: vy - 10, box };
-  }, [selection, labelData.bboxes, transform]);
+    const box = labelData.bboxes[selection.index];
+    if (!box || !canvas) return null;
+    const vx = (box.cx + box.w / 2) * cssSize.w * transform.scale + transform.x + canvas.offsetLeft;
+    const vy = (box.cy - box.h / 2) * cssSize.h * transform.scale + transform.y + canvas.offsetTop;
+    return { x: vx + 10, y: vy, box };
+  }, [pickerOpen, drag, selection, labelData.bboxes, transform, cssSize]);
+
+  const canvasCursorClass = useMemo(() => {
+    if (drag?.type === 'pan') return 'cursor-grabbing';
+    if (spacePressed) return 'cursor-grab';
+    if (drag?.type === 'bbox_move') return 'cursor-move';
+    if (drag?.type === 'bbox_resize') return handleCursorClass(drag.handle);
+    if (hoverHandle) return handleCursorClass(hoverHandle);
+    if (mode === 'select') return 'cursor-default';
+    return 'cursor-crosshair';
+  }, [drag, spacePressed, hoverHandle, mode]);
+
+  const zoomPct = Math.round(transform.scale * 100);
 
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full bg-[#0b0d12] overflow-hidden flex items-center justify-center select-none"
+      className="relative w-full h-full canvas-dot-grid overflow-hidden flex items-center justify-center select-none"
       style={{ overscrollBehavior: 'none', touchAction: 'none' }}
     >
-      {img ? (
+      {imgError ? (
+        <div className="flex flex-col items-center gap-3 p-6 rounded-xl bg-[#14161a] border border-white/[0.1] text-center max-w-sm">
+          <AlertCircle className="w-7 h-7 text-rose-400" />
+          <div>
+            <p className="text-sm font-medium text-zinc-100">Failed to load frame image</p>
+            <p className="text-[13px] text-zinc-400 mt-1">
+              The image file could not be fetched from storage.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImgReloadKey((k) => k + 1)}
+            className="btn-secondary"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
+        </div>
+      ) : img ? (
         <canvas
           ref={canvasRef}
           onMouseDown={handleMouseDown}
-          onDoubleClick={() => draftPoints.length > 0 && commitDraft()}
+          onDoubleClick={handleDoubleClick}
           onContextMenu={(e) => e.preventDefault()}
-          className="cursor-crosshair block"
+          className={`block ring-1 ring-white/[0.09] shadow-[0_12px_40px_rgba(0,0,0,0.55)] ${canvasCursorClass}`}
         />
       ) : (
-        <div className="flex flex-col items-center gap-3 text-slate-400">
-          <div className="w-8 h-8 border-2 border-slate-700 border-t-blue-500 rounded-full animate-spin" />
+        <div className="flex flex-col items-center gap-3 text-zinc-400">
+          <div className="w-7 h-7 border-2 border-white/10 border-t-blue-500 rounded-full animate-spin" />
           <span className="text-[13px] font-mono">Loading frame...</span>
         </div>
       )}
@@ -427,49 +746,157 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
         <QuickClassPicker
           x={pickerPos.x}
           y={pickerPos.y}
+          containerWidth={containerSize.w}
+          containerHeight={containerSize.h}
           classNames={classNames}
           activeCategory={pickerPos.box.category}
           onSelectClass={(clsId) => {
             const next = [...labelData.bboxes];
             next[selection.index!] = { ...next[selection.index!], category: clsId };
             onUpdate({ bboxes: next });
-            onSelect({ kind: null, index: null });
+            onChangeClassId(clsId);
+            setNewlyCreatedIdx(null);
+            setPickerOpen(false);
           }}
           onDelete={() => {
             const next = labelData.bboxes.filter((_, i) => i !== selection.index);
             onUpdate({ bboxes: next });
+            setNewlyCreatedIdx(null);
+            setPickerOpen(false);
             onSelect({ kind: null, index: null });
           }}
-          onClose={() => onSelect({ kind: null, index: null })}
+          onClose={() => {
+            if (newlyCreatedIdx !== null && labelData.bboxes[newlyCreatedIdx]) {
+              onUpdate({ bboxes: labelData.bboxes.filter((_, i) => i !== newlyCreatedIdx) });
+              onSelect({ kind: null, index: null });
+            }
+            setNewlyCreatedIdx(null);
+            setPickerOpen(false);
+          }}
         />
       )}
 
       {draftPoints.length > 0 && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#11151d]/95 border border-blue-500/40 text-[13px] text-slate-200 flex items-center gap-3 shadow-lg">
-          <span>
-            {mode === 'lane' ? 'Drawing Lane' : 'Drawing Polygon'} ({draftPoints.length} pts)
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-[#14161a]/95 border border-blue-500/40 backdrop-blur-md text-[13px] text-zinc-200 flex items-center gap-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.5)]">
+          <span className="font-medium">
+            {mode === 'lane' ? 'Lane' : 'Polygon'} ·{' '}
+            <span className="font-mono num text-zinc-300">{draftPoints.length} pts</span>
           </span>
           <button
             type="button"
             onClick={commitDraft}
-            className="px-2.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium"
+            disabled={(mode === 'lane' && draftPoints.length < 2) || (mode === 'polygon' && draftPoints.length < 3)}
+            className="px-2.5 py-0.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-40"
           >
             Finish (Enter)
           </button>
           <button
             type="button"
+            onClick={() => setDraftPoints((prev) => prev.slice(0, -1))}
+            className="text-zinc-300 hover:text-white"
+          >
+            Undo pt
+          </button>
+          <button
+            type="button"
             onClick={() => setDraftPoints([])}
-            className="text-slate-400 hover:text-white"
+            className="text-zinc-400 hover:text-zinc-100"
           >
             Cancel (Esc)
           </button>
         </div>
       )}
 
-      <div className="absolute bottom-3 right-3 px-3 py-1.5 rounded-md bg-[#11151d]/90 border border-white/10 text-[13px] font-mono text-slate-300 flex items-center gap-3 pointer-events-none">
-        <span>{(transform.scale * 100).toFixed(0)}%</span>
-        <span className="text-slate-600">|</span>
-        <span>
+      {/* Floating Bottom-Center Interactive Canvas HUD Pill */}
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 max-w-[calc(100%-24px)] px-2 py-1 rounded-full bg-[#14161a]/95 border border-white/[0.11] backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.55)] flex items-center gap-1.5 text-[13px] z-20">
+        <div className="flex items-center">
+          <button
+            type="button"
+            onClick={() => zoomToFactor(0.8, cssSize.w / 2, cssSize.h / 2)}
+            title="Zoom out"
+            aria-label="Zoom out"
+            className="p-1 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08]"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={resetTransform}
+            title="Reset zoom to fit (0)"
+            className="px-2 py-0.5 rounded-full font-mono num text-zinc-200 hover:bg-white/[0.08] min-w-[52px] text-center"
+          >
+            {zoomPct}%
+          </button>
+          <button
+            type="button"
+            onClick={() => zoomToFactor(1.25, cssSize.w / 2, cssSize.h / 2)}
+            title="Zoom in"
+            aria-label="Zoom in"
+            className="p-1 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08]"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <span className="w-px h-4 bg-white/[0.1] shrink-0" />
+
+        <div className="flex items-center gap-0.5">
+          {LAYER_PILLS.map((item) => {
+            const on = visibility[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onToggleLayer(item.key)}
+                title={`Toggle ${item.label} layer`}
+                className={`px-2 py-0.5 rounded-full flex items-center gap-1.5 transition-colors ${
+                  on
+                    ? 'bg-white/[0.08] text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-300 line-through'
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full ${on ? item.dot : 'bg-zinc-600'}`} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+          {depthOverlaySrc && (
+            <div className="flex items-center gap-1.5 pl-1">
+              <button
+                type="button"
+                onClick={() => onToggleLayer('depth')}
+                title="Toggle Depth overlay"
+                className={`px-2 py-0.5 rounded-full flex items-center gap-1 transition-colors ${
+                  visibility.depth
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/30'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {visibility.depth ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                <span>Depth</span>
+              </button>
+              {visibility.depth && onChangeDepthOpacity && (
+                <input
+                  type="range"
+                  min={0.15}
+                  max={0.9}
+                  step={0.05}
+                  value={depthOpacity}
+                  onChange={(e) => {
+                    onChangeDepthOpacity(parseFloat(e.target.value));
+                    e.currentTarget.blur();
+                  }}
+                  aria-label="Depth overlay opacity"
+                  className="w-14 accent-amber-400 cursor-pointer"
+                />
+              )}
+            </div>
+          )}
+        </div>
+
+        <span className="hidden sm:inline-block w-px h-4 bg-white/[0.1] shrink-0" />
+
+        <span className="hidden sm:inline font-mono num text-zinc-400 px-1.5 min-w-[104px] text-center">
           {cursor.x.toFixed(3)}, {cursor.y.toFixed(3)}
         </span>
       </div>

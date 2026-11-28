@@ -166,7 +166,10 @@ def update_classes(
 def delete_class(
     project_id: int, class_index: int, service: ProjectService = Depends(get_project_service)
 ):
-    return service.delete_class(project_id, class_index)
+    res = service.delete_class(project_id, class_index)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message", "Invalid class index"))
+    return res
 
 
 @router.get("/projects/{project_id}/commands")
@@ -251,7 +254,10 @@ def get_label(filename: str, service: AnnotationService = Depends(get_annotation
 def save_label(
     filename: str, update: LabelUpdate, service: AnnotationService = Depends(get_annotation_service)
 ):
-    return service.update_label(filename, update)
+    res = service.update_label(filename, update)
+    if res.get("status") == "error":
+        raise HTTPException(status_code=404, detail=res.get("message", "Sample not found"))
+    return res
 
 
 @router.post("/{filename}/propagate")
@@ -293,16 +299,22 @@ def delete_by_filter(payload: dict, service: SampleService = Depends(get_sample_
             return val
         return str(val).lower() == "true"
 
-    return service.delete_samples_by_filter(
-        _to_bool(payload.get("is_labeled")),
-        payload.get("split"),
-        payload.get("project_id"),
-        payload.get("class_id"),
-        payload.get("command"),
-        _to_bool(payload.get("has_control_points")),
-        _to_bool(payload.get("has_lanes")),
-        _to_bool(payload.get("has_polygons")),
+    res = service.delete_samples_by_filter(
+        is_labeled=_to_bool(payload.get("is_labeled")),
+        split=payload.get("split"),
+        project_id=payload.get("project_id"),
+        class_id=payload.get("class_id"),
+        command=payload.get("command"),
+        has_control_points=_to_bool(payload.get("has_control_points")),
+        has_lanes=_to_bool(payload.get("has_lanes")),
+        has_polygons=_to_bool(payload.get("has_polygons")),
+        weather=payload.get("weather"),
+        time_of_day=payload.get("time_of_day"),
+        search=payload.get("search"),
     )
+    if res.get("status") == "error":
+        raise HTTPException(status_code=400, detail=res.get("message", "Delete failed"))
+    return res
 
 
 @router.post("/{filename}/duplicate")

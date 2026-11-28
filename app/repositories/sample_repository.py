@@ -78,6 +78,8 @@ class SampleRepository(BaseRepository, ISampleRepository):
             )
             params.append(class_id)
         if command is not None:
+            if is_labeled is None:
+                clauses.append("is_labeled = 1")
             clauses.append("json_extract(data, '$.command') = ?")
             params.append(command)
         if has_control_points is not None:
@@ -132,7 +134,7 @@ class SampleRepository(BaseRepository, ISampleRepository):
         )
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
+        query += " ORDER BY image_name ASC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
 
         with self._get_connection() as conn:
@@ -176,6 +178,40 @@ class SampleRepository(BaseRepository, ISampleRepository):
             conn.execute("DELETE FROM samples WHERE image_name = ?", (filename,))
             conn.commit()
 
+    def find_matching_filenames(
+        self,
+        is_labeled: bool | None = None,
+        split: str | None = None,
+        project_id: int | None = None,
+        class_id: int | None = None,
+        command: int | None = None,
+        has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
+    ) -> list[str]:
+        clauses, params = self._build_filter_clause(
+            is_labeled,
+            split,
+            project_id,
+            class_id,
+            command,
+            has_control_points,
+            has_lanes,
+            has_polygons,
+            weather,
+            time_of_day,
+            search,
+        )
+        if not clauses:
+            return []
+        where_sql = " WHERE " + " AND ".join(clauses)
+        with self._get_connection() as conn:
+            rows = conn.execute(f"SELECT image_name FROM samples{where_sql}", params).fetchall()
+            return [r["image_name"] for r in rows]
+
     def delete_samples(
         self,
         is_labeled: bool | None = None,
@@ -186,9 +222,22 @@ class SampleRepository(BaseRepository, ISampleRepository):
         has_control_points: bool | None = None,
         has_lanes: bool | None = None,
         has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
     ) -> list[str]:
         clauses, params = self._build_filter_clause(
-            is_labeled, split, project_id, class_id, command, has_control_points, has_lanes, has_polygons
+            is_labeled,
+            split,
+            project_id,
+            class_id,
+            command,
+            has_control_points,
+            has_lanes,
+            has_polygons,
+            weather,
+            time_of_day,
+            search,
         )
         if not clauses:
             return []

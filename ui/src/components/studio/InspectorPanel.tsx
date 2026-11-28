@@ -15,6 +15,7 @@ import { InspectorLayersTab } from './InspectorLayersTab';
 interface InspectorPanelProps {
   project: Project;
   mode: ToolMode;
+  onChangeMode: (m: ToolMode) => void;
   labelData: LabelState;
   selection: CanvasSelection;
   onSelect: (sel: CanvasSelection) => void;
@@ -45,30 +46,34 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = (props) => {
   const [tab, setTab] = useState<'annotations' | 'driving' | 'assist'>('annotations');
 
   return (
-    <aside className="w-80 shrink-0 border-l border-white/10 bg-[#11151d] flex flex-col overflow-hidden z-30">
-      <div className="grid grid-cols-3 border-b border-white/10 text-[13px] font-medium">
-        {[
-          { id: 'annotations', label: 'Layers', icon: Layers },
-          { id: 'driving', label: 'Driving', icon: Car },
-          { id: 'assist', label: 'AI Assist', icon: Sparkles },
-        ].map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id as typeof tab)}
-            className={`py-2.5 flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
-              tab === item.id
-                ? 'border-blue-500 text-white bg-white/[0.03]'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <item.icon className="w-3.5 h-3.5" />
-            {item.label}
-          </button>
-        ))}
+    <aside className="w-[300px] shrink-0 border-l border-white/[0.08] bg-[#14161a] flex flex-col overflow-hidden z-30">
+      <div className="p-2 border-b border-white/[0.08] bg-[#101114]/60">
+        <div className="grid grid-cols-3 p-0.5 rounded-lg bg-[#0a0b0d] border border-white/[0.08] text-[13px] font-medium">
+          {(
+            [
+              { id: 'annotations', label: 'Layers', icon: Layers },
+              { id: 'driving', label: 'Driving', icon: Car },
+              { id: 'assist', label: 'Assist', icon: Sparkles },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`py-1.5 rounded-md flex items-center justify-center gap-1.5 transition-colors ${
+                tab === item.id
+                  ? 'bg-[#232730] text-zinc-100 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <item.icon className="w-3.5 h-3.5" />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto studio-scrollbar p-4 space-y-5 text-sm">
+      <div className="flex-1 overflow-y-auto studio-scrollbar p-3.5 space-y-5 text-[13px]">
         {tab === 'annotations' && <InspectorLayersTab {...props} />}
         {tab === 'driving' && <InspectorDrivingTab {...props} />}
         {tab === 'assist' && <InspectorAssistTab {...props} />}

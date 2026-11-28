@@ -28,11 +28,15 @@ class AnnotationService:
             **sample.label_data.to_dict(),
         }
 
-    def update_label(self, filename: str, update: LabelUpdate) -> dict[str, str]:
+    def update_label(self, filename: str, update: LabelUpdate) -> dict[str, Any]:
         label_data = LabelData(
             bboxes=[b.model_dump() for b in update.bboxes],
             waypoints=[w.model_dump() for w in update.waypoints],
             control_points=[cp.model_dump() for cp in (update.control_points or [])],
+            trajectory_3d=[pt.model_dump() for pt in (update.trajectory_3d or [])],
+            camera_calibration=update.camera_calibration.model_dump()
+            if update.camera_calibration
+            else None,
             polylines=[pl.model_dump() for pl in (update.polylines or [])],
             polygons=[pg.model_dump() for pg in (update.polygons or [])],
             scene_attributes=update.scene_attributes.model_dump()
@@ -49,7 +53,7 @@ class AnnotationService:
         self.sample_repo.save_label(sample)
 
         self._write_legacy_yolo_backup(filename, label_data)
-        return {"status": "success", "image": filename}
+        return {"status": "success", "image": filename, "is_labeled": sample.is_labeled}
 
     @staticmethod
     def _write_legacy_yolo_backup(filename: str, label: LabelData) -> None:
@@ -84,6 +88,9 @@ class AnnotationService:
         if req.include_trajectory:
             merged.waypoints = [w.model_copy(deep=True) for w in src_data.waypoints]
             merged.control_points = [cp.model_copy(deep=True) for cp in src_data.control_points]
+            merged.trajectory_3d = [pt.model_copy(deep=True) for pt in src_data.trajectory_3d]
+            if src_data.camera_calibration is not None:
+                merged.camera_calibration = src_data.camera_calibration.model_copy(deep=True)
         if req.include_scene:
             merged.command = src_data.command
             merged.scene_attributes = src_data.scene_attributes.model_copy(deep=True)

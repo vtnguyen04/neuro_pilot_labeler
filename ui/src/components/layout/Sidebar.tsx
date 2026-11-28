@@ -1,4 +1,3 @@
-import { clsx, type ClassValue } from 'clsx';
 import {
   ArrowLeft,
   BarChart3,
@@ -10,11 +9,7 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { NavLink, useParams } from 'react-router-dom';
-import { twMerge } from 'tailwind-merge';
-
-function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+import { cn } from '../../lib/cn';
 
 export const Sidebar: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -30,26 +25,26 @@ export const Sidebar: React.FC = () => {
   ];
 
   return (
-    <aside className="w-60 shrink-0 bg-[#11151d] border-r border-white/10 flex flex-col h-full">
-      <div className="h-16 px-5 border-b border-white/10 flex items-center gap-3">
-        <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shadow-sm">
-          <Navigation className="w-4 h-4 text-white" />
+    <aside className="w-[224px] shrink-0 bg-[#101114] border-r border-white/[0.08] flex flex-col h-full">
+      <div className="h-14 px-4 border-b border-white/[0.08] flex items-center gap-2.5">
+        <div className="w-7 h-7 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
+          <Navigation className="w-3.5 h-3.5 text-white" />
         </div>
         <div className="min-w-0">
-          <div className="text-base font-semibold tracking-tight text-white leading-tight">
+          <div className="text-[14px] font-semibold tracking-tight text-zinc-100 leading-tight">
             NeuroPilot
           </div>
-          <div className="text-[13px] text-slate-400 leading-tight">Annotation Studio</div>
+          <div className="text-[13px] text-zinc-500 leading-tight">Labeler Studio</div>
         </div>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-1.5">
+      <nav className="flex-1 px-2.5 py-3 space-y-1">
         {projectId && (
           <NavLink
             to="/"
-            className="flex items-center gap-2.5 px-3 py-2 mb-4 rounded-lg border border-white/10 bg-[#171c27] text-[13px] font-medium text-slate-300 hover:text-white hover:border-white/20 transition-colors"
+            className="flex items-center gap-2 px-2.5 py-1.5 mb-3 rounded-lg border border-white/[0.08] bg-[#14161a] text-[13px] font-medium text-zinc-300 hover:text-zinc-100 hover:border-white/[0.16] transition-colors"
           >
-            <ArrowLeft className="w-4 h-4 text-slate-400" />
+            <ArrowLeft className="w-3.5 h-3.5 text-zinc-400" />
             <span>All Projects</span>
           </NavLink>
         )}
@@ -58,27 +53,32 @@ export const Sidebar: React.FC = () => {
           <NavLink
             key={item.path}
             to={item.path}
+            end={item.path === '/'}
             className={({ isActive }) =>
               cn(
-                'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
+                'relative flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors',
                 isActive
-                  ? 'bg-blue-600/15 text-blue-300 border border-blue-500/30'
-                  : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
+                  ? 'bg-[#1b1e24] text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
               )
             }
           >
-            <item.icon className="w-4 h-4 shrink-0" />
-            <span>{item.label}</span>
+            {({ isActive }) => (
+              <>
+                {isActive && (
+                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-blue-500" />
+                )}
+                <item.icon className={cn('w-4 h-4 shrink-0', isActive ? 'text-blue-400' : '')} />
+                <span className="truncate">{item.label}</span>
+              </>
+            )}
           </NavLink>
         ))}
       </nav>
 
-      <div className="px-5 py-4 border-t border-white/10 text-[13px] text-slate-500">
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-emerald-500" />
-          <span className="text-slate-400">Self-Driving Suite</span>
-        </div>
-        <p className="mt-1 font-mono text-slate-500">v3.0 Studio</p>
+      <div className="px-4 py-3 border-t border-white/[0.08] text-[13px] text-zinc-500 flex items-center justify-between">
+        <span>Workstation</span>
+        <span className="font-mono text-zinc-400">v3.1</span>
       </div>
     </aside>
   );

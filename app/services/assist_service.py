@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -44,13 +45,13 @@ def _discover_models_dir() -> Path | None:
     env_dir = os.environ.get("NEUROPILOT_MODELS_DIR")
     if env_dir and Path(env_dir).is_dir():
         return Path(env_dir)
-    default_rel = Path.home() / "Documents/AI-project/Vinfast/onnx_reverse_engineering/converted_pt"
-    return default_rel if default_rel.is_dir() else None
+    local_dir = Path(__file__).resolve().parents[2] / "models"
+    return local_dir if local_dir.is_dir() else None
 
 
 def _ensure_neuropilot_importable() -> bool:
-    e2e_dir = os.environ.get("NEUROPILOT_E2E_DIR") or str(Path.home() / "Documents/AI-project/e2e")
-    if Path(e2e_dir).is_dir() and e2e_dir not in sys.path:
+    e2e_dir = os.environ.get("NEUROPILOT_E2E_DIR")
+    if e2e_dir and Path(e2e_dir).is_dir() and e2e_dir not in sys.path:
         sys.path.insert(0, e2e_dir)
     try:
         import neuro_pilot  # noqa: F401
@@ -152,7 +153,7 @@ class AssistService:
                             "w": float((x2 - x1) / 1024.0),
                             "h": float((y2 - y1) / 512.0),
                             "category": 0,
-                            "id": f"ai_box_{idx}",
+                            "id": f"ai_box_{uuid.uuid4().hex[:8]}_{idx}",
                             "confidence": round(float(score), 3),
                             "is_cipo": cid == 1,
                             "attributes": {"autospeed_cls": int(cid)},
@@ -165,7 +166,7 @@ class AssistService:
                     step = max(1, len(pts) // 12)
                     draft["polylines"].append(
                         {
-                            "id": "ai_ego_lane",
+                            "id": f"ai_ego_lane_{uuid.uuid4().hex[:8]}",
                             "points": pts[::step],
                             "lane_type": "center",
                             "style": "dashed",

@@ -229,7 +229,7 @@ def anchor_trajectory_start(
     waypoints: Sequence[Any],
     control_points: Sequence[Any] = (),
     anchor_x: float = 0.50,
-    anchor_y: float = 0.92,
+    anchor_y: float = 0.80,
     num_waypoints: int = 33,
     fit_handles: bool = True,
     num_handles: int = 4,

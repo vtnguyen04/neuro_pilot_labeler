@@ -131,9 +131,34 @@ class SampleService:
         has_control_points: bool | None = None,
         has_lanes: bool | None = None,
         has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
     ) -> dict[str, Any]:
+        has_criterion = any(
+            v is not None and v != ""
+            for v in (
+                is_labeled,
+                split,
+                class_id,
+                command,
+                has_control_points,
+                has_lanes,
+                has_polygons,
+                weather,
+                time_of_day,
+                search,
+            )
+        )
+        if not has_criterion:
+            return {
+                "status": "error",
+                "message": "At least one filter criterion is required before deleting filtered samples.",
+                "deleted_count": 0,
+                "files_removed": 0,
+            }
         try:
-            filenames = self.sample_repo.delete_samples(
+            filenames = self.sample_repo.find_matching_filenames(
                 is_labeled,
                 split,
                 project_id,
@@ -142,6 +167,9 @@ class SampleService:
                 has_control_points,
                 has_lanes,
                 has_polygons,
+                weather,
+                time_of_day,
+                search,
             )
             return self.delete_batch(filenames)
         except Exception as exc:

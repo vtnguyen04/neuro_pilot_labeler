@@ -9,8 +9,10 @@ from app.repositories.sample_repository import SampleRepository
 from app.repositories.version_repository import VersionRepository
 
 
-def test_publish_version(test_db, mock_storage):
+def test_publish_version(test_db, mock_storage, tmp_path, monkeypatch):
     """Test publishing a new version of the dataset."""
+    monkeypatch.setattr(Config, "RAW_DIR", tmp_path / "raw")
+    monkeypatch.setattr(Config, "EXPORT_DIR", tmp_path / "exports")
     v_repo = VersionRepository(test_db)
     s_repo = SampleRepository(test_db)
     p_repo = ProjectRepository(test_db)
@@ -26,24 +28,20 @@ def test_publish_version(test_db, mock_storage):
     dummy_img = Config.RAW_DIR / filename
     dummy_img.write_text("dummy image data")
 
-    try:
-        sample = Sample(filename=filename, image_path=str(dummy_img), project_id=project_id, is_labeled=True)
-        s_repo.add_sample(sample)
+    sample = Sample(filename=filename, image_path=str(dummy_img), project_id=project_id, is_labeled=True)
+    s_repo.add_sample(sample)
 
-        version_name = f"test_v_{random.randint(1000, 9999)}"
+    version_name = f"test_v_{random.randint(1000, 9999)}"
 
-        res = service.publish_version(
-            name=version_name,
-            description="Automated Pytest",
-            project_id=project_id,
-            train_ratio=0.8,
-            val_ratio=0.1,
-            test_ratio=0.1,
-        )
+    res = service.publish_version(
+        name=version_name,
+        description="Automated Pytest",
+        project_id=project_id,
+        train_ratio=0.8,
+        val_ratio=0.1,
+        test_ratio=0.1,
+    )
 
-        assert res["status"] == "published"
-        assert res["sample_count"] == 1
-        assert "version_id" in res
-    finally:
-        if dummy_img.exists():
-            dummy_img.unlink()
+    assert res["status"] == "published"
+    assert res["sample_count"] == 1
+    assert "version_id" in res

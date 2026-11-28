@@ -25,7 +25,10 @@ def test_get_sample_detail(mock_repos):
     assert res["command"] == 3
 
 
-def test_update_label(mock_repos):
+def test_update_label(mock_repos, tmp_path, monkeypatch):
+    from app.core.config import Config
+
+    monkeypatch.setattr(Config, "DATA_DIR", tmp_path / "data")
     s_repo, p_repo = mock_repos
     service = AnnotationService(s_repo, p_repo)
 
@@ -37,6 +40,7 @@ def test_update_label(mock_repos):
     res = service.update_label("update.jpg", update)
 
     assert res["status"] == "success"
+    assert res["is_labeled"] is True
     assert sample.label_data.command == 2
     assert sample.is_labeled is True
     s_repo.save_label.assert_called_once()

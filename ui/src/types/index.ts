@@ -97,7 +97,7 @@ export interface LabelState {
 export interface Sample extends Partial<LabelState> {
   filename: string;
   is_labeled: boolean;
-  updated_at: string;
+  updated_at?: string | null;
   data?: string | LabelState;
 }
 
@@ -105,8 +105,8 @@ export interface Version {
   id: number;
   project_id: number;
   name: string;
-  description?: string;
-  created_at: string;
+  description?: string | null;
+  created_at?: string | null;
   sample_count: number;
   path: string;
   export_format?: string;
@@ -115,16 +115,16 @@ export interface Version {
 export interface Project {
   id: number;
   name: string;
-  description?: string;
+  description?: string | null;
   preset: string;
   modes: ProjectMode[];
   classes: string[];
   commands: string[];
   lane_types: string[];
   polygon_classes: string[];
-  created_at: string;
-  sample_count?: number;
-  labeled_count?: number;
+  created_at?: string | null;
+  sample_count?: number | null;
+  labeled_count?: number | null;
 }
 
 export interface ProjectPreset {
@@ -216,6 +216,8 @@ export const EMPTY_LABEL_STATE: LabelState = {
   bboxes: [],
   waypoints: [],
   control_points: [],
+  trajectory_3d: [],
+  camera_calibration: null,
   polylines: [],
   polygons: [],
   scene_attributes: { ...DEFAULT_SCENE_ATTRIBUTES },

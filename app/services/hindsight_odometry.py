@@ -334,17 +334,17 @@ def extract_hindsight_plan_3d(
     if explicit_cmd >= 0:
         command = explicit_cmd
     elif np.any(blinker_window < 0):
-        command = 1 if dyaw_4s < -0.35 else 3  # turn_left vs lane_change_left
+        command = 1 if dyaw_4s < -0.35 else 4  # TURN_LEFT vs LANE_CHANGE_LEFT
     elif np.any(blinker_window > 0):
-        command = 2 if dyaw_4s > 0.35 else 4  # turn_right vs lane_change_right
+        command = 2 if dyaw_4s > 0.35 else 5  # TURN_RIGHT vs LANE_CHANGE_RIGHT
     elif dyaw_4s < -0.35:
         command = 1
     elif dyaw_4s > 0.35:
         command = 2
     elif lat_4s < -1.8:
-        command = 3
-    elif lat_4s > 1.8:
         command = 4
+    elif lat_4s > 1.8:
+        command = 5
     else:
         command = 0
 

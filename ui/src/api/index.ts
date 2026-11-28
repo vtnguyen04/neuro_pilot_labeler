@@ -14,6 +14,29 @@ import {
 
 const BASE_URL = '/api/v1';
 
+function formatApiErrorDetail(detail: unknown, fallback: string): string {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const rec = item as { loc?: unknown[]; msg?: string };
+          const loc = Array.isArray(rec.loc) ? rec.loc.filter((x) => x !== 'body').join('.') : '';
+          return loc ? `${loc}: ${rec.msg || 'Invalid value'}` : rec.msg || JSON.stringify(item);
+        }
+        return String(item);
+      })
+      .join('; ');
+  }
+  if (typeof detail === 'object') {
+    const rec = detail as { message?: string };
+    return rec.message || JSON.stringify(detail);
+  }
+  return String(detail);
+}
+
 async function fetchJSON<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${BASE_URL}${endpoint}`, {
     ...options,
@@ -22,17 +45,47 @@ async function fetchJSON<T>(endpoint: string, options: RequestInit = {}): Promis
       ...options.headers,
     },
   });
-  if (!response.ok) {
-    let detail = response.statusText;
+
+  let payload: unknown = null;
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
     try {
-      const err = await response.json();
-      if (err?.detail) detail = String(err.detail);
+      payload = await response.json();
     } catch {
-      // ignore non-json errors
+      payload = null;
     }
-    throw new Error(detail);
+  } else {
+    const txt = await response.text().catch(() => '');
+    if (txt) {
+      try {
+        payload = JSON.parse(txt);
+      } catch {
+        payload = txt;
+      }
+    }
   }
-  return response.json();
+
+  if (!response.ok) {
+    const rec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+    const msg = formatApiErrorDetail(
+      rec?.detail ?? rec?.message ?? (typeof payload === 'string' ? payload : null),
+      `HTTP ${response.status} ${response.statusText}`.trim()
+    );
+    throw new Error(msg);
+  }
+
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    (payload as Record<string, unknown>).status === 'error'
+  ) {
+    throw new Error(
+      formatApiErrorDetail((payload as Record<string, unknown>).message, 'Operation failed')
+    );
+  }
+
+  return payload as T;
 }
 
 export interface ListSamplesParams {
@@ -54,28 +107,22 @@ export interface ListSamplesParams {
 export const API = {
   labels: {
     getPresets: () => fetchJSON<ProjectPreset[]>('/labels/presets'),
-    list: (params: ListSamplesParams) => {
+    list: (params: ListSamplesParams, signal?: AbortSignal) => {
       const query = new URLSearchParams();
       Object.entries(params).forEach(([key, val]) => {
         if (val !== undefined && val !== null && val !== '') {
           query.append(key, String(val));
         }
       });
-      return fetchJSON<Sample[]>(`/labels/?${query.toString()}`);
+      return fetchJSON<Sample[]>(`/labels/?${query.toString()}`, { signal });
     },
-    getStats: (projectId?: number) => {
+    getStats: (projectId?: number, signal?: AbortSignal) => {
       const query = projectId ? `?project_id=${projectId}` : '';
-      return fetchJSON<Stats>(`/labels/stats${query}`);
+      return fetchJSON<Stats>(`/labels/stats${query}`, { signal });
     },
-    uploadData: (projectId: number, files: FileList) => {
-      const formData = new FormData();
-      for (let i = 0; i < files.length; i++) {
-        formData.append('files', files[i]);
-      }
-      return fetchJSON(`/labels/projects/${projectId}/upload`, { method: 'POST', body: formData });
-    },
-    getProjects: () => fetchJSON<Project[]>('/labels/projects'),
-    getProject: (projectId: number) => fetchJSON<Project>(`/labels/projects/${projectId}`),
+    getProjects: (signal?: AbortSignal) => fetchJSON<Project[]>('/labels/projects', { signal }),
+    getProject: (projectId: number, signal?: AbortSignal) =>
+      fetchJSON<Project>(`/labels/projects/${projectId}`, { signal }),
     createProject: (payload: {
       name: string;
       description?: string;
@@ -103,29 +150,19 @@ export const API = {
         body: JSON.stringify(payload),
       }),
     deleteProject: (projectId: number) =>
-      fetchJSON(`/labels/projects/${projectId}`, { method: 'DELETE' }),
+      fetchJSON<{ status: string }>(`/labels/projects/${projectId}`, { method: 'DELETE' }),
     mergeProjects: (projectIds: number[], newName: string, description?: string) =>
       fetchJSON<{ status: string; new_project_id: number }>('/labels/projects/merge', {
         method: 'POST',
         body: JSON.stringify({ project_ids: projectIds, new_name: newName, description }),
       }),
-    getClasses: (projectId: number) => fetchJSON<string[]>(`/labels/projects/${projectId}/classes`),
-    getCommands: (projectId: number) =>
-      fetchJSON<string[]>(`/labels/projects/${projectId}/commands`),
     deleteClass: (projectId: number, classIndex: number) =>
-      fetchJSON(`/labels/projects/${projectId}/classes/${classIndex}`, { method: 'DELETE' }),
-    updateClasses: (projectId: number, classes: string[]) =>
-      fetchJSON(`/labels/projects/${projectId}/classes`, {
-        method: 'POST',
-        body: JSON.stringify(classes),
-      }),
-    updateCommands: (projectId: number, commands: string[]) =>
-      fetchJSON(`/labels/projects/${projectId}/commands`, {
-        method: 'POST',
-        body: JSON.stringify(commands),
-      }),
-    getAnalytics: (projectId: number) =>
-      fetchJSON<AnalyticsData>(`/labels/projects/${projectId}/analytics`),
+      fetchJSON<{ status: string; classes: string[] }>(
+        `/labels/projects/${projectId}/classes/${classIndex}`,
+        { method: 'DELETE' }
+      ),
+    getAnalytics: (projectId: number, signal?: AbortSignal) =>
+      fetchJSON<AnalyticsData>(`/labels/projects/${projectId}/analytics`, { signal }),
     resampleProjectTrajectories: (
       projectId: number,
       numWaypoints: number,
@@ -133,7 +170,7 @@ export const API = {
       numHandles = 4,
       anchorStart = false,
       anchorX = 0.5,
-      anchorY = 0.78
+      anchorY = 0.8
     ) =>
       fetchJSON<{
         status: string;
@@ -170,36 +207,52 @@ export const API = {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
-    deleteVersion: (versionId: number) => fetchJSON(`/versions/${versionId}`, { method: 'DELETE' }),
+    deleteVersion: (versionId: number) =>
+      fetchJSON<{ status: string }>(`/versions/${versionId}`, { method: 'DELETE' }),
     downloadVersion: (versionId: number) => `${BASE_URL}/versions/${versionId}/download`,
 
-    get: (filename: string) => fetchJSON<Sample>(`/labels/${encodeURIComponent(filename)}`),
+    get: (filename: string, signal?: AbortSignal) =>
+      fetchJSON<Sample>(`/labels/${encodeURIComponent(filename)}`, { signal }),
     save: (filename: string, data: LabelState) =>
-      fetchJSON(`/labels/${encodeURIComponent(filename)}`, {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }),
+      fetchJSON<{ status: string; image: string; is_labeled?: boolean }>(
+        `/labels/${encodeURIComponent(filename)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(data),
+        }
+      ),
     propagate: (filename: string, sourceFilename: string) =>
       fetchJSON<LabelState & { status: string }>(`/labels/${encodeURIComponent(filename)}/propagate`, {
         method: 'POST',
         body: JSON.stringify({ source_filename: sourceFilename }),
       }),
     delete: (filename: string) =>
-      fetchJSON(`/labels/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+      fetchJSON<{ status: string; physical_file_removed?: boolean }>(
+        `/labels/${encodeURIComponent(filename)}`,
+        { method: 'DELETE' }
+      ),
     deleteBatch: (filenames: string[]) =>
-      fetchJSON('/labels/batch/delete', {
-        method: 'POST',
-        body: JSON.stringify({ filenames }),
-      }),
+      fetchJSON<{ status: string; deleted_count: number; files_removed?: number }>(
+        '/labels/batch/delete',
+        {
+          method: 'POST',
+          body: JSON.stringify({ filenames }),
+        }
+      ),
     deleteByFilter: (params: ListSamplesParams) =>
-      fetchJSON<{ deleted_count?: number; message?: string }>('/labels/batch/delete-by-filter', {
-        method: 'POST',
-        body: JSON.stringify(params),
-      }),
+      fetchJSON<{ status: string; deleted_count: number; files_removed?: number; message?: string }>(
+        '/labels/batch/delete-by-filter',
+        {
+          method: 'POST',
+          body: JSON.stringify(params),
+        }
+      ),
     reset: (filename: string) =>
-      fetchJSON(`/labels/${encodeURIComponent(filename)}/reset`, { method: 'POST' }),
+      fetchJSON<{ status: string; image: string }>(`/labels/${encodeURIComponent(filename)}/reset`, {
+        method: 'POST',
+      }),
     duplicate: (filename: string, newFilename: string) =>
-      fetchJSON(
+      fetchJSON<{ status: string; new_image: string }>(
         `/labels/${encodeURIComponent(filename)}/duplicate?new_filename=${encodeURIComponent(newFilename)}`,
         { method: 'POST' }
       ),

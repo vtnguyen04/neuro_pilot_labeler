@@ -91,7 +91,10 @@ class CocoJsonExporter(DatasetExporter):
             self._split_items[split].append((sample, img_size))
 
     def finalize(self, ctx: ExportContext) -> dict[str, Any]:
-        categories = [{"id": idx, "name": name} for idx, name in enumerate(ctx.classes)]
+        categories = [{"id": idx, "name": name, "supercategory": "object"} for idx, name in enumerate(ctx.classes)]
+        poly_offset = len(categories)
+        for p_idx, p_name in enumerate(ctx.project.polygon_classes):
+            categories.append({"id": poly_offset + p_idx, "name": p_name, "supercategory": "region"})
         written: list[str] = []
         for split, entries in self._split_items.items():
             if not entries:
@@ -121,6 +124,38 @@ class CocoJsonExporter(DatasetExporter):
                                 "truncated": box.truncated,
                                 **box.attributes,
                             },
+                        }
+                    )
+                    ann_id += 1
+                for poly in sample.label_data.polygons:
+                    if len(poly.points) < 3:
+                        continue
+                    xs = [p.x * w for p in poly.points]
+                    ys = [p.y * h for p in poly.points]
+                    flat = [round(coord, 2) for x, y in zip(xs, ys) for coord in (x, y)]
+                    min_x, max_x = min(xs), max(xs)
+                    min_y, max_y = min(ys), max(ys)
+                    area = 0.5 * abs(
+                        sum(
+                            xs[i] * ys[(i + 1) % len(xs)] - xs[(i + 1) % len(xs)] * ys[i]
+                            for i in range(len(xs))
+                        )
+                    )
+                    annotations.append(
+                        {
+                            "id": ann_id,
+                            "image_id": img_id,
+                            "category_id": poly_offset + poly.category,
+                            "segmentation": [flat],
+                            "bbox": [
+                                round(min_x, 2),
+                                round(min_y, 2),
+                                round(max_x - min_x, 2),
+                                round(max_y - min_y, 2),
+                            ],
+                            "area": round(area, 2),
+                            "iscrowd": 0,
+                            "attributes": {"label": poly.label},
                         }
                     )
                     ann_id += 1

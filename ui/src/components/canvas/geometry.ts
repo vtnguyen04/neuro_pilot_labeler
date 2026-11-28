@@ -4,6 +4,8 @@ import { BBox, Waypoint } from '../../types';
 
 export const clamp01 = (val: number): number => Math.max(0, Math.min(1, val));
 
+export type ResizeHandle = 'tl' | 't' | 'tr' | 'r' | 'br' | 'b' | 'bl' | 'l';
+
 export const evalCubicBezier = (
   p0: Waypoint,
   p1: Waypoint,
@@ -74,7 +76,6 @@ function evalBSplineBasis(n: number, p: number, knots: number[], u: number): num
 /**
  * Evaluate a Clamped C2 Cubic B-Spline over arbitrary N >= 2 control points,
  * resampled uniformly by arc length to `numPoints` waypoints.
- * Variation-diminishing & curvature-continuous: zero zigzag, effortless turns & S-curves.
  */
 export const sampleBSpline = (ctrls: Waypoint[], numPoints = 33): Waypoint[] => {
   const n = ctrls.length;
@@ -106,14 +107,17 @@ export const sampleBSpline = (ctrls: Waypoint[], numPoints = 33): Waypoint[] => 
     dense[step] = { x, y };
   }
 
-  // Uniform arc-length resampling
   const cumLen = new Float64Array(denseN);
   for (let i = 1; i < denseN; i++) {
-    cumLen[i] = cumLen[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y);
+    cumLen[i] =
+      cumLen[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y);
   }
   const totalLen = cumLen[denseN - 1];
   if (totalLen < 1e-6) {
-    return Array.from({ length: target }, () => ({ x: clamp01(ctrls[0].x), y: clamp01(ctrls[0].y) }));
+    return Array.from({ length: target }, () => ({
+      x: clamp01(ctrls[0].x),
+      y: clamp01(ctrls[0].y),
+    }));
   }
 
   const out: Waypoint[] = [];
@@ -131,10 +135,8 @@ export const sampleBSpline = (ctrls: Waypoint[], numPoints = 33): Waypoint[] => 
   return out;
 };
 
-/** Alias preserved for imports across canvas components. */
 export const sampleCatmullRomSpline = sampleBSpline;
 
-/** Gently relax interior control handles (Laplacian smoothing) while pinning start & end. */
 export const smoothControlHandles = (ctrls: Waypoint[], strength = 0.45): Waypoint[] => {
   if (ctrls.length <= 2) return ctrls.map((p) => ({ ...p }));
   return ctrls.map((pt, i) => {
@@ -148,7 +150,6 @@ export const smoothControlHandles = (ctrls: Waypoint[], strength = 0.45): Waypoi
   });
 };
 
-/** Solve tiny k x k linear system A x = b via Gaussian elimination with partial pivoting. */
 function solveSmallSystem(A: number[][], b: number[]): number[] {
   const n = b.length;
   const M = A.map((row, i) => [...row, b[i]]);
@@ -169,7 +170,6 @@ function solveSmallSystem(A: number[][], b: number[]): number[] {
   return M.map((row) => row[n]);
 }
 
-/** Fit `numHandles` clamped Cubic B-Spline handles to a curve via pinned-endpoint least squares. */
 export const fitBSplineHandles = (waypoints: Waypoint[], numHandles = 4): Waypoint[] => {
   const m = waypoints.length;
   const k = Math.max(2, Math.min(Math.round(numHandles), m));
@@ -178,7 +178,8 @@ export const fitBSplineHandles = (waypoints: Waypoint[], numHandles = 4): Waypoi
 
   const cum = new Float64Array(m);
   for (let i = 1; i < m; i++) {
-    cum[i] = cum[i - 1] + Math.hypot(waypoints[i].x - waypoints[i - 1].x, waypoints[i].y - waypoints[i - 1].y);
+    cum[i] =
+      cum[i - 1] + Math.hypot(waypoints[i].x - waypoints[i - 1].x, waypoints[i].y - waypoints[i - 1].y);
   }
   const total = cum[m - 1] || 1e-6;
   const p = Math.min(3, k - 1);
@@ -214,15 +215,17 @@ export const fitBSplineHandles = (waypoints: Waypoint[], numHandles = 4): Waypoi
 
 export const extractControlPoints = fitBSplineHandles;
 
-/** Smoothly re-anchor trajectory P1 to `(anchorX, anchorY)` outside car front bumper. */
 export const anchorTrajectoryStart = (
   waypoints: Waypoint[],
   anchorX = 0.5,
-  anchorY = 0.78,
+  anchorY = 0.8,
   numPoints = 33
 ): { control_points: Waypoint[]; waypoints: Waypoint[] } => {
   if (waypoints.length < 2) {
-    return { control_points: waypoints.map((p) => ({ ...p })), waypoints: waypoints.map((p) => ({ ...p })) };
+    return {
+      control_points: waypoints.map((p) => ({ ...p })),
+      waypoints: waypoints.map((p) => ({ ...p })),
+    };
   }
   let pts = waypoints.map((p) => ({ x: p.x, y: p.y }));
   if (pts[pts.length - 1].y - pts[0].y > 0.05) pts.reverse();
@@ -230,7 +233,6 @@ export const anchorTrajectoryStart = (
   const ax = clamp01(anchorX);
   const ay = clamp01(anchorY);
 
-  // Trim sub-hood tail below anchorY if trajectory crosses upward across anchorY
   if (pts[0].y > ay && pts[pts.length - 1].y < ay) {
     for (let i = 0; i < pts.length - 1; i++) {
       const ya = pts[i].y;
@@ -287,19 +289,51 @@ export const anchorTrajectoryStart = (
   return { control_points, waypoints: nextWps };
 };
 
-/** Find best control-polygon insertion index if user clicks on the rendered B-spline (or -1). */
-export const findSplineInsertIndex = (
+export const distPx = (
+  a: Waypoint,
+  b: Waypoint,
+  canvasW: number,
+  canvasH: number,
+  scale: number
+): number => Math.hypot((a.x - b.x) * canvasW * scale, (a.y - b.y) * canvasH * scale);
+
+export const distToSegmentPx = (
+  p: Waypoint,
+  a: Waypoint,
+  b: Waypoint,
+  canvasW: number,
+  canvasH: number,
+  scale: number
+): number => {
+  const px = p.x * canvasW * scale;
+  const py = p.y * canvasH * scale;
+  const ax = a.x * canvasW * scale;
+  const ay = a.y * canvasH * scale;
+  const bx = b.x * canvasW * scale;
+  const by = b.y * canvasH * scale;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+};
+
+export const findSplineInsertIndexPx = (
   world: Waypoint,
   ctrls: Waypoint[],
-  hitR: number
+  canvasW: number,
+  canvasH: number,
+  scale: number,
+  hitRadiusPx = 11
 ): number => {
   const n = ctrls.length;
   if (n < 2) return -1;
   const curve = sampleBSpline(ctrls, Math.max(24, n * 8));
-  let bestDist = hitR;
+  let bestDist = hitRadiusPx;
   let bestU = -1;
   for (let i = 0; i < curve.length - 1; i++) {
-    const d = distToSegment(world, curve[i], curve[i + 1]);
+    const d = distToSegmentPx(world, curve[i], curve[i + 1], canvasW, canvasH, scale);
     if (d < bestDist) {
       bestDist = d;
       bestU = (i + 0.5) / (curve.length - 1);
@@ -358,7 +392,7 @@ export const buildTrajectoryTemplate = (
       { x: 0.42, y: 0.78 },
       { x: 0.28, y: 0.66 },
       { x: 0.52, y: 0.54 },
-      { x: 0.70, y: 0.44 },
+      { x: 0.7, y: 0.44 },
       { x: 0.58, y: 0.34 },
     ],
     s_right_left: [
@@ -366,21 +400,12 @@ export const buildTrajectoryTemplate = (
       { x: 0.58, y: 0.78 },
       { x: 0.72, y: 0.66 },
       { x: 0.48, y: 0.54 },
-      { x: 0.30, y: 0.44 },
+      { x: 0.3, y: 0.44 },
       { x: 0.42, y: 0.34 },
     ],
   };
   const control_points = presets[type].map((p) => ({ ...p }));
   return { control_points, waypoints: sampleBSpline(control_points, numPoints) };
-};
-
-export const distToSegment = (p: Waypoint, a: Waypoint, b: Waypoint): number => {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq < 1e-9) return Math.hypot(p.x - a.x, p.y - a.y);
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
-  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 };
 
 export const pointInPolygon = (pt: Waypoint, vertices: Waypoint[]): boolean => {
@@ -406,18 +431,48 @@ export const hitTestBBox = (world: Waypoint, bboxes: BBox[]): number =>
     return box.w * box.h < bboxes[bestIdx].w * bboxes[bestIdx].h ? idx : bestIdx;
   }, -1);
 
-export const hitTestResizeHandle = (
+export const hitTestResizeHandlePx = (
   world: Waypoint,
   box: BBox,
-  radius: number
-): 'tl' | 'tr' | 'bl' | 'br' | null => {
+  canvasW: number,
+  canvasH: number,
+  scale: number,
+  radiusPx = 9
+): ResizeHandle | null => {
   const x1 = box.cx - box.w / 2;
   const y1 = box.cy - box.h / 2;
   const x2 = box.cx + box.w / 2;
   const y2 = box.cy + box.h / 2;
-  if (Math.hypot(x1 - world.x, y1 - world.y) < radius) return 'tl';
-  if (Math.hypot(x2 - world.x, y1 - world.y) < radius) return 'tr';
-  if (Math.hypot(x1 - world.x, y2 - world.y) < radius) return 'bl';
-  if (Math.hypot(x2 - world.x, y2 - world.y) < radius) return 'br';
-  return null;
+  const mx = box.cx;
+  const my = box.cy;
+
+  const handles: [ResizeHandle, Waypoint][] = [
+    ['tl', { x: x1, y: y1 }],
+    ['tr', { x: x2, y: y1 }],
+    ['bl', { x: x1, y: y2 }],
+    ['br', { x: x2, y: y2 }],
+    ['t', { x: mx, y: y1 }],
+    ['b', { x: mx, y: y2 }],
+    ['l', { x: x1, y: my }],
+    ['r', { x: x2, y: my }],
+  ];
+
+  let best: ResizeHandle | null = null;
+  let bestD = radiusPx;
+  for (const [key, pt] of handles) {
+    const d = distPx(world, pt, canvasW, canvasH, scale);
+    if (d < bestD) {
+      bestD = d;
+      best = key;
+    }
+  }
+  return best;
+};
+
+export const handleCursorClass = (handle: ResizeHandle | null): string => {
+  if (!handle) return '';
+  if (handle === 'tl' || handle === 'br') return 'cursor-nwse-resize';
+  if (handle === 'tr' || handle === 'bl') return 'cursor-nesw-resize';
+  if (handle === 't' || handle === 'b') return 'cursor-ns-resize';
+  return 'cursor-ew-resize';
 };

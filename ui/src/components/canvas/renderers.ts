@@ -22,17 +22,22 @@ export function drawPolygons(
       else ctx.lineTo(pt.x * w, pt.y * h);
     });
     ctx.closePath();
-    ctx.fillStyle = isSel ? `${color}55` : `${color}30`;
+    ctx.fillStyle = isSel ? `${color}4d` : `${color}28`;
     ctx.fill();
     ctx.strokeStyle = isSel ? '#ffffff' : color;
-    ctx.lineWidth = (isSel ? 3 : 2) / scale;
+    ctx.lineWidth = (isSel ? 2.5 : 1.75) / scale;
     ctx.stroke();
 
     poly.points.forEach((pt) => {
       ctx.fillStyle = isSel ? '#ffffff' : color;
       ctx.beginPath();
-      ctx.arc(pt.x * w, pt.y * h, (isSel ? 5 : 3.5) / scale, 0, Math.PI * 2);
+      ctx.arc(pt.x * w, pt.y * h, (isSel ? 4.5 : 3) / scale, 0, Math.PI * 2);
       ctx.fill();
+      if (isSel) {
+        ctx.strokeStyle = '#0a0b0d';
+        ctx.lineWidth = 1 / scale;
+        ctx.stroke();
+      }
     });
   });
 }
@@ -52,11 +57,13 @@ export function drawLanes(
 
     ctx.save();
     ctx.strokeStyle = isSel ? '#ffffff' : color;
-    ctx.lineWidth = (isSel ? 4.5 : 3) / scale;
+    ctx.lineWidth = (isSel ? 4 : 2.75) / scale;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     if (lane.style === 'dashed') {
       ctx.setLineDash([10 / scale, 7 / scale]);
     } else if (lane.style === 'double') {
-      ctx.lineWidth = (isSel ? 5.5 : 4.5) / scale;
+      ctx.lineWidth = (isSel ? 5 : 4) / scale;
     }
     ctx.beginPath();
     lane.points.forEach((pt, i) => {
@@ -69,18 +76,29 @@ export function drawLanes(
     lane.points.forEach((pt) => {
       ctx.fillStyle = isSel ? '#ffffff' : color;
       ctx.beginPath();
-      ctx.arc(pt.x * w, pt.y * h, (isSel ? 5.5 : 3.5) / scale, 0, Math.PI * 2);
+      ctx.arc(pt.x * w, pt.y * h, (isSel ? 5 : 3.2) / scale, 0, Math.PI * 2);
       ctx.fill();
+      if (isSel) {
+        ctx.strokeStyle = '#0a0b0d';
+        ctx.lineWidth = 1 / scale;
+        ctx.stroke();
+      }
     });
 
     const first = lane.points[0];
-    ctx.font = `600 ${11 / scale}px Inter, sans-serif`;
+    ctx.font = `600 ${11.5 / scale}px Inter, system-ui, sans-serif`;
     const tag = lane.lane_type;
     const tw = ctx.measureText(tag).width;
-    ctx.fillStyle = 'rgba(11, 13, 18, 0.85)';
-    ctx.fillRect(first.x * w - 2 / scale, first.y * h - 18 / scale, tw + 8 / scale, 16 / scale);
+    const padX = 5 / scale;
+    const lh = 17 / scale;
+    const tx = Math.max(2 / scale, Math.min(w - tw - padX * 2 - 2 / scale, first.x * w));
+    const ty = first.y * h - lh - 3 / scale < 0 ? first.y * h + 4 / scale : first.y * h - lh - 3 / scale;
+    ctx.fillStyle = 'rgba(10, 11, 13, 0.88)';
+    ctx.fillRect(tx, ty, tw + padX * 2, lh);
     ctx.fillStyle = color;
-    ctx.fillText(tag, first.x * w + 2 / scale, first.y * h - 6 / scale);
+    ctx.fillRect(tx, ty, 2.5 / scale, lh);
+    ctx.fillStyle = '#f3f4f6';
+    ctx.fillText(tag, tx + padX + 1 / scale, ty + lh - 4.5 / scale);
   });
 }
 
@@ -101,35 +119,55 @@ export function drawBBoxes(
     const bw = box.w * w;
     const bh = box.h * h;
 
-    ctx.strokeStyle = isSel ? '#ffffff' : color;
-    ctx.lineWidth = (isSel ? 3 : 2) / scale;
-    ctx.strokeRect(x, y, bw, bh);
-    ctx.fillStyle = isSel ? 'rgba(255,255,255,0.16)' : `${color}22`;
+    ctx.fillStyle = isSel ? 'rgba(59, 130, 246, 0.14)' : `${color}1c`;
     ctx.fillRect(x, y, bw, bh);
 
+    ctx.strokeStyle = isSel ? '#ffffff' : color;
+    ctx.lineWidth = (isSel ? 2.5 : 1.8) / scale;
+    ctx.strokeRect(x, y, bw, bh);
+
+    // 8 resize handles (4 corners + 4 edge midpoints)
     if (isSel) {
-      const hs = 5 / scale;
-      ctx.fillStyle = '#ffffff';
-      [
+      const hs = 4.5 / scale;
+      const handles: [number, number][] = [
         [x, y],
+        [x + bw / 2, y],
         [x + bw, y],
-        [x, y + bh],
+        [x + bw, y + bh / 2],
         [x + bw, y + bh],
-      ].forEach(([px, py]) => ctx.fillRect(px - hs, py - hs, hs * 2, hs * 2));
+        [x + bw / 2, y + bh],
+        [x, y + bh],
+        [x, y + bh / 2],
+      ];
+      handles.forEach(([px, py]) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(px - hs, py - hs, hs * 2, hs * 2);
+        ctx.strokeStyle = '#0a0b0d';
+        ctx.lineWidth = 1.2 / scale;
+        ctx.strokeRect(px - hs, py - hs, hs * 2, hs * 2);
+      });
     }
 
     const baseName = classNames[box.category] || `cls_${box.category}`;
     const trackSuffix = box.track_id != null ? ` #${box.track_id}` : '';
-    const cipoPrefix = box.is_cipo ? '[CIPO] ' : '';
+    const cipoPrefix = box.is_cipo ? 'CIPO · ' : '';
     const label = `${cipoPrefix}${baseName}${trackSuffix}`;
 
-    ctx.font = `600 ${12 / scale}px Inter, sans-serif`;
+    ctx.font = `600 ${12 / scale}px Inter, system-ui, sans-serif`;
     const tw = ctx.measureText(label).width;
-    const lh = 20 / scale;
-    ctx.fillStyle = isSel ? '#ffffff' : color;
-    ctx.fillRect(x, y - lh, tw + 10 / scale, lh);
-    ctx.fillStyle = '#0b0d12';
-    ctx.fillText(label, x + 5 / scale, y - 5 / scale);
+    const lh = 19 / scale;
+    const padX = 6 / scale;
+    const badgeW = tw + padX * 2 + 4 / scale;
+    const lx = Math.max(0, Math.min(w - badgeW, x));
+    // Flip label inside box top if box touches top edge of image
+    const ly = y - lh < 1 / scale ? Math.min(h - lh, y + 1 / scale) : y - lh;
+
+    ctx.fillStyle = isSel ? 'rgba(20, 22, 26, 0.96)' : 'rgba(10, 11, 13, 0.88)';
+    ctx.fillRect(lx, ly, badgeW, lh);
+    ctx.fillStyle = color;
+    ctx.fillRect(lx, ly, 3 / scale, lh);
+    ctx.fillStyle = isSel ? '#ffffff' : '#f3f4f6';
+    ctx.fillText(label, lx + padX + 2 / scale, ly + lh - 5 / scale);
   });
 }
 
@@ -142,8 +180,11 @@ export function drawTrajectory(
   scale: number
 ): void {
   if (waypoints.length >= 2) {
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 4 / scale;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(10, 11, 13, 0.55)';
+    ctx.lineWidth = 6 / scale;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     waypoints.forEach((p, i) => {
       if (i === 0) ctx.moveTo(p.x * w, p.y * h);
@@ -151,7 +192,12 @@ export function drawTrajectory(
     });
     ctx.stroke();
 
-    const wpRadius = (waypoints.length > 24 ? 2.1 : 3.0) / scale;
+    ctx.strokeStyle = '#10b981';
+    ctx.lineWidth = 3.5 / scale;
+    ctx.stroke();
+    ctx.restore();
+
+    const wpRadius = (waypoints.length > 24 ? 2.0 : 2.8) / scale;
     waypoints.forEach((p) => {
       ctx.fillStyle = '#ecfdf5';
       ctx.beginPath();
@@ -163,7 +209,7 @@ export function drawTrajectory(
   if (controlPoints.length > 0) {
     if (controlPoints.length >= 2) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
       ctx.lineWidth = 1.5 / scale;
       ctx.setLineDash([5 / scale, 5 / scale]);
       ctx.beginPath();
@@ -180,16 +226,16 @@ export function drawTrajectory(
       const isStart = i === 0;
       const isEnd = i === lastIdx && lastIdx > 0;
       ctx.fillStyle = isStart ? '#10b981' : isEnd ? '#38bdf8' : '#f59e0b';
-      const r = (isStart || isEnd ? 7 : 5.5) / scale;
+      const r = (isStart || isEnd ? 7.5 : 6) / scale;
       ctx.beginPath();
       ctx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5 / scale;
+      ctx.strokeStyle = '#0a0b0d';
+      ctx.lineWidth = 1.6 / scale;
       ctx.stroke();
 
-      ctx.font = `700 ${9 / scale}px Inter, sans-serif`;
-      ctx.fillStyle = '#0b0d12';
+      ctx.font = `700 ${9.5 / scale}px Inter, system-ui, sans-serif`;
+      ctx.fillStyle = '#0a0b0d';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(i + 1), p.x * w, p.y * h);
@@ -212,7 +258,7 @@ export function drawDraftPoints(
   if (points.length === 0) return;
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = 2.5 / scale;
+  ctx.lineWidth = 2.25 / scale;
   ctx.setLineDash([6 / scale, 4 / scale]);
   ctx.beginPath();
   points.forEach((pt, i) => {
@@ -229,5 +275,8 @@ export function drawDraftPoints(
     ctx.beginPath();
     ctx.arc(pt.x * w, pt.y * h, (i === 0 ? 5.5 : 4) / scale, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = '#0a0b0d';
+    ctx.lineWidth = 1.2 / scale;
+    ctx.stroke();
   });
 }

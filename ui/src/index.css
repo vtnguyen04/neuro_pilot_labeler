@@ -1,64 +1,105 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #0b0d12;
-  --bg-panel: #11151d;
-  --bg-elevated: #171c27;
-  --bg-hover: #1e2533;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --accent-primary: #3b82f6;
-  --accent-emerald: #10b981;
-  --accent-amber: #f59e0b;
-  --accent-rose: #ef4444;
+  color-scheme: dark;
+  --bg-canvas: #0a0b0d;
+  --bg-chrome: #101114;
+  --bg-panel: #14161a;
+  --bg-elevated: #1b1e24;
+  --bg-hover: #232730;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --text-primary: #f3f4f6;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
 }
 
 @layer base {
+  html,
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 14px;
     overflow: hidden;
     height: 100vh;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
-  code, pre, .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  select option {
+    background-color: #14161a;
+    color: #f3f4f6;
   }
 }
 
 @layer components {
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
   .studio-panel {
     background-color: var(--bg-panel);
     border-color: var(--border-subtle);
   }
 
   .studio-card {
-    background-color: var(--bg-elevated);
+    background-color: var(--bg-panel);
     border: 1px solid var(--border-subtle);
-    border-radius: 0.75rem;
+    border-radius: 0.625rem;
   }
 
   .studio-input {
-    background-color: var(--bg-canvas);
-    border: 1px solid var(--border-strong);
+    background-color: var(--bg-chrome);
+    border: 1px solid var(--border-default);
     border-radius: 0.5rem;
     color: var(--text-primary);
     font-size: 0.875rem;
-    padding: 0.5rem 0.75rem;
+    padding: 0.4375rem 0.6875rem;
     outline: none;
-    transition: border-color 150ms ease;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .studio-input:hover:not(:disabled) {
+    border-color: var(--border-strong);
   }
 
   .studio-input:focus {
-    border-color: var(--accent-primary);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#3b82f6] hover:bg-[#2563eb] text-white font-medium text-[13px] px-3.5 py-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.11] bg-[#1b1e24] hover:bg-[#232730] hover:border-white/[0.18] text-zinc-200 font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] font-medium text-[13px] px-2.5 py-1.5 transition-colors disabled:opacity-35 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/20 text-rose-200 font-medium text-[13px] px-3 py-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70;
+  }
+
+  .canvas-dot-grid {
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+    background-size: 20px 20px;
   }
 
   .studio-scrollbar::-webkit-scrollbar {
@@ -71,11 +112,11 @@
   }
 
   .studio-scrollbar::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.25);
+    background: rgba(161, 161, 170, 0.22);
     border-radius: 9999px;
   }
 
   .studio-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.45);
+    background: rgba(161, 161, 170, 0.4);
   }
 }

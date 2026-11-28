@@ -148,8 +148,20 @@ class UploadService:
                     with open(yaml_files[0]) as f:
                         yaml_data = yaml.safe_load(f)
                         if yaml_data and "names" in yaml_data:
-                            class_names = yaml_data["names"]
-                            self.project_repo.update_classes(project_id, class_names)
+                            raw_names = yaml_data["names"]
+                            if isinstance(raw_names, dict):
+                                class_names = [
+                                    str(v)
+                                    for _, v in sorted(
+                                        raw_names.items(), key=lambda kv: int(kv[0])
+                                    )
+                                ]
+                            elif isinstance(raw_names, list):
+                                class_names = [str(v) for v in raw_names]
+                            else:
+                                class_names = []
+                            if class_names:
+                                self.project_repo.update_classes(project_id, class_names)
                 except Exception as e:
                     print(f"Error parsing yaml: {e}")
 
