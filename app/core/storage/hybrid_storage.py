@@ -1,4 +1,10 @@
+"""Hybrid local/MinIO image resolver with atomic SSD cache for instant frame serving."""
+
+from __future__ import annotations
+
+import hashlib
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -19,60 +25,81 @@ class HybridImageProvider(IStorageProvider):
     def get_object(self, object_name: str) -> bytes | None:
         return self.minio.get_object(object_name)
 
+    @staticmethod
+    def _cache_path_for(object_name: str) -> Path:
+        cache_dir = Config.DATA_DIR / ".img_cache"
+        digest = hashlib.blake2b(object_name.encode("utf-8"), digest_size=12).hexdigest()
+        suffix = Path(object_name).suffix.lower()
+        if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+            suffix = ".jpg"
+        return cache_dir / f"{digest}{suffix}"
+
+    def _get_minio_cached(self, object_name: str) -> Path | bytes | None:
+        cached = self._cache_path_for(object_name)
+        if cached.is_file():
+            return cached
+        try:
+            content = self.get_object(object_name)
+        except Exception:
+            return None
+        if not content:
+            return None
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cached.with_name(f"{cached.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(content)
+            os.replace(tmp, cached)
+            return cached
+        except OSError:
+            return content
+
     def resolve_file_path(self, filename: str, sample_uri: str | None = None) -> bytes | Path | None:
         base_filename = re.sub(r"_dup\d+", "", filename)
-        for name in [filename, base_filename]:
-            try:
-                content = self.get_object(name)
-                if content:
-                    logger.info(f"Serving {filename} from MinIO Storage")
-                    return content
-            except Exception:
-                pass
 
+        # 1. Resolve directly via sample_uri FIRST (avoids 2x wasted MinIO 404 probes!)
         if sample_uri:
             if sample_uri.startswith("minio://"):
-                try:
-                    obj_name = sample_uri.split("/", 3)[-1]
-                    content = self.get_object(obj_name)
-                    if content:
-                        logger.info(f"Serving {filename} from referenced MinIO object: {obj_name}")
-                        return content
-                except Exception as e:
-                    logger.error(f"Failed to fetch {obj_name} from MinIO: {e}")
+                obj_name = sample_uri.split("/", 3)[-1]
+                hit = self._get_minio_cached(obj_name)
+                if hit is not None:
+                    logger.debug("Serving %s from cached/MinIO object %s", filename, obj_name)
+                    return hit
+            else:
+                local_p = Path(sample_uri)
+                if local_p.is_file():
+                    return local_p
+                if base_filename != filename:
+                    alt_local_p = Path(str(local_p).replace(filename, base_filename))
+                    if alt_local_p.is_file():
+                        return alt_local_p
 
-            local_p = Path(sample_uri)
-            if local_p.exists():
-                logger.info(f"Serving {filename} from local path: {local_p}")
-                return local_p
+        # 2. Fallback to MinIO by unique candidate names (deduplicated)
+        candidates = list(dict.fromkeys([filename, base_filename]))
+        for name in candidates:
+            hit = self._get_minio_cached(name)
+            if hit is not None:
+                logger.debug("Serving %s from MinIO storage (%s)", filename, name)
+                return hit
 
-            if base_filename != filename:
-                alt_local_p = Path(str(local_p).replace(filename, base_filename))
-                if alt_local_p.exists():
-                    logger.info(f"Serving {filename} from original local path: {alt_local_p}")
-                    return alt_local_p
-
+        # 3. Fallback to local directories
         search_dirs = [Config.RAW_DIR, Config.TRAIN_DIR, Config.VAL_DIR, Config.TEST_DIR]
         for d in search_dirs:
-            for name in [filename, base_filename]:
+            for name in candidates:
                 p = d / name
-                if p.exists():
-                    logger.info(f"Serving {filename} from search dir: {p}")
+                if p.is_file():
                     return p
 
         for d in search_dirs:
             if d.exists():
-                for name in [filename, base_filename]:
+                for name in candidates:
                     matches = list(d.glob(f"*_{name}"))
                     if matches:
-                        logger.info(f"Serving {filename} via fuzzy match: {matches[0]}")
                         return matches[0]
 
         if Config.LEGACY_IMAGES_DIR.exists():
-            for name in [filename, base_filename]:
+            for name in candidates:
                 matches = list(Config.LEGACY_IMAGES_DIR.rglob(name))
                 if matches:
-                    logger.info(f"Serving {filename} from legacy images: {matches[0]}")
                     return matches[0]
 
         return None

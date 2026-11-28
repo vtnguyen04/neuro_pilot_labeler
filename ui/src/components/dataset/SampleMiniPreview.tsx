@@ -25,10 +25,34 @@ function parseSampleLabel(sample: Sample): Partial<LabelState> | null {
 }
 
 export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [inView, setInView] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  // Defer thumbnail decode until card scrolls near viewport
   useEffect(() => {
+    const el = containerRef.current;
+    if (!el || inView) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '250px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [inView]);
+
+  useEffect(() => {
+    if (!inView) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -37,7 +61,8 @@ export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) 
     let cancelled = false;
     setFailed(false);
     const img = new Image();
-    img.src = `/api/v1/labels/image/${encodeURIComponent(sample.filename)}`;
+    img.decoding = 'async';
+    img.src = `/api/v1/labels/image/${encodeURIComponent(sample.filename)}?w=360`;
     img.onerror = () => {
       if (!cancelled) setFailed(true);
     };
@@ -45,7 +70,7 @@ export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) 
       if (cancelled) return;
       const natW = img.naturalWidth || 320;
       const natH = img.naturalHeight || 240;
-      const maxDim = 400;
+      const maxDim = 360;
       const scale = Math.min(1, maxDim / Math.max(natW, natH));
       const w = Math.max(1, Math.round(natW * scale));
       const h = Math.max(1, Math.round(natH * scale));
@@ -109,7 +134,7 @@ export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) 
     return () => {
       cancelled = true;
     };
-  }, [sample]);
+  }, [sample, inView]);
 
   if (failed) {
     return (
@@ -121,9 +146,11 @@ export const SampleMiniPreview: React.FC<SampleMiniPreviewProps> = ({ sample }) 
   }
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="w-full h-full object-contain opacity-95 group-hover:opacity-100 transition-opacity"
-    />
+    <div ref={containerRef} className="w-full h-full flex items-center justify-center">
+      <canvas
+        ref={canvasRef}
+        className="w-full h-full object-contain opacity-95 group-hover:opacity-100 transition-opacity"
+      />
+    </div>
   );
 };

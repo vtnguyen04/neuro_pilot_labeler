@@ -11,6 +11,9 @@ interface FilmstripBarProps {
   onSelect: (filename: string) => void;
 }
 
+const WINDOW_BEFORE = 8;
+const WINDOW_SIZE = 24;
+
 export const FilmstripBar: React.FC<FilmstripBarProps> = ({
   samples,
   currentIndex,
@@ -22,12 +25,12 @@ export const FilmstripBar: React.FC<FilmstripBarProps> = ({
   const activeRef = useRef<HTMLButtonElement>(null);
 
   const safeIdx = currentIndex >= 0 ? currentIndex : 0;
-  const start = Math.max(0, safeIdx - 20);
-  const windowSamples = samples.slice(start, start + 60);
+  const start = Math.max(0, safeIdx - WINDOW_BEFORE);
+  const windowSamples = samples.slice(start, start + WINDOW_SIZE);
 
   useEffect(() => {
     if (!collapsed && activeRef.current) {
-      activeRef.current.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      activeRef.current.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
     }
   }, [selectedFilename, collapsed]);
 
@@ -40,7 +43,10 @@ export const FilmstripBar: React.FC<FilmstripBarProps> = ({
         </span>
         <button
           type="button"
-          onClick={onToggleCollapse}
+          onClick={(e) => {
+            onToggleCollapse();
+            e.currentTarget.blur();
+          }}
           className="flex items-center gap-1 text-zinc-400 hover:text-zinc-100 transition-colors"
         >
           {collapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -57,17 +63,21 @@ export const FilmstripBar: React.FC<FilmstripBarProps> = ({
                 ref={active ? activeRef : undefined}
                 type="button"
                 title={s.filename}
-                onClick={() => onSelect(s.filename)}
+                onClick={(e) => {
+                  onSelect(s.filename);
+                  e.currentTarget.blur();
+                }}
                 className={`relative shrink-0 w-24 h-14 rounded-md overflow-hidden bg-[#0a0b0d] border transition-all ${
                   active
                     ? 'border-blue-500 ring-1 ring-blue-500/70'
-                    : 'border-white/[0.09] opacity-70 hover:opacity-100'
+                    : 'border-white/[0.09] opacity-75 hover:opacity-100'
                 }`}
               >
                 <img
-                  src={`/api/v1/labels/image/${encodeURIComponent(s.filename)}`}
+                  src={`/api/v1/labels/image/${encodeURIComponent(s.filename)}?w=180`}
                   alt={s.filename}
                   loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-contain"
                 />
                 {s.is_labeled && (

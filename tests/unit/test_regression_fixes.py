@@ -256,3 +256,62 @@ def test_assist_v2_catalog_and_multitask_extraction(tmp_path: Path, monkeypatch)
     handles = fit_bspline_handles(pts, num_handles=4)
     assert len(handles) == 4
     assert all(0.0 <= h["x"] <= 1.0 and 0.0 <= h["y"] <= 1.0 for h in handles)
+
+
+def test_summary_list_and_cached_thumbnail_endpoint(tmp_path: Path, monkeypatch):
+    from io import BytesIO
+
+    from app.routers import label_router
+
+    monkeypatch.setattr(Config, "DATA_DIR", tmp_path / "data")
+    db_path = str(tmp_path / "perf.db")
+    monkeypatch.setattr(Config, "DB_PATH", db_path)
+
+    p_repo = ProjectRepository(db_path)
+    s_repo = SampleRepository(db_path)
+    pid = ProjectService(p_repo, s_repo).create_project("PerfTest")
+
+    img_path = tmp_path / "frame_001.jpg"
+    Image.new("RGB", (640, 480), (40, 80, 120)).save(img_path, format="JPEG")
+    s_repo.add_sample(
+        Sample(
+            filename="frame_001.jpg",
+            image_path=str(img_path),
+            project_id=pid,
+            is_labeled=True,
+            label_data=LabelData(waypoints=[Waypoint(x=0.5, y=0.9), Waypoint(x=0.5, y=0.5)]),
+        )
+    )
+
+    class _LocalOnlyStorage:
+        def resolve_file_path(self, filename, sample_uri=None):
+            return Path(sample_uri) if sample_uri and Path(sample_uri).is_file() else None
+
+    app.dependency_overrides[label_router.get_storage_provider] = lambda: _LocalOnlyStorage()
+    try:
+        client = TestClient(app)
+
+        # Summary endpoint omits heavy JSON label blobs
+        res = client.get(f"/api/v1/labels/?project_id={pid}&summary=true")
+        assert res.status_code == 200
+        items = res.json()
+        assert len(items) == 1
+        assert items[0]["filename"] == "frame_001.jpg"
+        assert items[0]["is_labeled"] is True
+        assert "waypoints" not in items[0]
+        assert "bboxes" not in items[0]
+
+        # Thumbnail endpoint resizes and sets immutable cache headers
+        thumb_res = client.get("/api/v1/labels/image/frame_001.jpg?w=180")
+        assert thumb_res.status_code == 200
+        assert "max-age=86400" in thumb_res.headers.get("cache-control", "")
+        with Image.open(BytesIO(thumb_res.content)) as im:
+            assert im.width == 180
+            assert im.height == 135
+
+        # Single-query stats match
+        st = s_repo.get_stats(pid)
+        assert st["total"] == 1
+        assert st["labeled"] == 1
+    finally:
+        app.dependency_overrides.clear()

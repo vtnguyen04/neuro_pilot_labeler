@@ -292,7 +292,10 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         <div className="flex items-center bg-[#0a0b0d] rounded-lg border border-white/[0.09] px-0.5 h-8">
           <button
             type="button"
-            onClick={onPrev}
+            onClick={(e) => {
+              onPrev();
+              e.currentTarget.blur();
+            }}
             disabled={totalSamples === 0}
             className="p-1 text-zinc-300 hover:text-white disabled:opacity-30"
             title="Previous frame (A / ←)"
@@ -305,7 +308,10 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           </span>
           <button
             type="button"
-            onClick={onNext}
+            onClick={(e) => {
+              onNext();
+              e.currentTarget.blur();
+            }}
             disabled={totalSamples === 0}
             className="p-1 text-zinc-300 hover:text-white disabled:opacity-30"
             title="Next frame (D / →)"

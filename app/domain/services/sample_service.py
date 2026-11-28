@@ -31,7 +31,24 @@ class SampleService:
         weather: str | None = None,
         time_of_day: str | None = None,
         search: str | None = None,
+        summary: bool = False,
     ) -> list[dict[str, Any]]:
+        if summary and hasattr(self.sample_repo, "get_sample_summaries"):
+            return self.sample_repo.get_sample_summaries(
+                limit,
+                offset,
+                is_labeled,
+                split,
+                project_id,
+                class_id,
+                command,
+                has_control_points,
+                has_lanes,
+                has_polygons,
+                weather,
+                time_of_day,
+                search,
+            )
         samples = self.sample_repo.get_all_samples(
             limit,
             offset,
@@ -55,7 +72,6 @@ class SampleService:
                     "filename": sample.filename,
                     "is_labeled": sample.is_labeled,
                     "updated_at": sample.updated_at,
-                    "data": payload,
                     **payload,
                 }
             )

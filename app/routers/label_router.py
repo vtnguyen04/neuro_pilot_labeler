@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import os
 import re
+from functools import lru_cache
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from PIL import Image
 
 from ..core.config import Config
 from ..core.storage.hybrid_storage import HybridImageProvider
@@ -56,15 +60,59 @@ def get_annotation_service(
     return AnnotationService(sample_repo, project_repo)
 
 
-def get_storage_provider() -> HybridImageProvider:
+@lru_cache(maxsize=4)
+def _cached_storage_provider(
+    endpoint: str,
+    access_key: str,
+    secret_key: str,
+    bucket_name: str,
+    secure: bool,
+) -> HybridImageProvider:
     minio = MinioStorageProvider(
-        endpoint=Config.MINIO_ENDPOINT,
-        access_key=Config.MINIO_ACCESS_KEY,
-        secret_key=Config.MINIO_SECRET_KEY,
-        bucket_name=Config.MINIO_BUCKET_NAME,
-        secure=Config.MINIO_SECURE,
+        endpoint=endpoint,
+        access_key=access_key,
+        secret_key=secret_key,
+        bucket_name=bucket_name,
+        secure=secure,
     )
     return HybridImageProvider(minio)
+
+
+def get_storage_provider() -> HybridImageProvider:
+    return _cached_storage_provider(
+        Config.MINIO_ENDPOINT,
+        Config.MINIO_ACCESS_KEY,
+        Config.MINIO_SECRET_KEY,
+        Config.MINIO_BUCKET_NAME,
+        Config.MINIO_SECURE,
+    )
+
+
+def _get_or_create_thumbnail(source: Path | bytes, cache_key: str, max_w: int) -> Path | bytes:
+    thumb_dir = Config.DATA_DIR / ".thumb_cache"
+    digest = hashlib.blake2b(f"{cache_key}:{max_w}".encode(), digest_size=12).hexdigest()
+    thumb_path = thumb_dir / f"{digest}.jpg"
+    if thumb_path.is_file():
+        return thumb_path
+
+    img_stream: Path | io.BytesIO = source if isinstance(source, Path) else io.BytesIO(source)
+    with Image.open(img_stream) as im:
+        im = im.convert("RGB")
+        if im.width > max_w:
+            new_h = max(1, round(im.height * (max_w / im.width)))
+            im = im.resize((max_w, new_h), Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=78, optimize=False)
+        data = buf.getvalue()
+
+    try:
+        thumb_dir.mkdir(parents=True, exist_ok=True)
+        tmp = thumb_path.with_name(f"{thumb_path.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, thumb_path)
+        return thumb_path
+    except OSError:
+        return data
 
 
 @router.get("/presets")
@@ -205,6 +253,7 @@ def list_labels(
     weather: str | None = None,
     time_of_day: str | None = None,
     search: str | None = None,
+    summary: bool = False,
     service: SampleService = Depends(get_sample_service),
 ):
     return service.get_samples(
@@ -221,25 +270,46 @@ def list_labels(
         weather,
         time_of_day,
         search,
+        summary=summary,
     )
 
 
 @router.get("/image/{filename}")
-async def get_image(
+def get_image(
     filename: str,
+    w: int | None = Query(default=None, ge=32, le=1920),
     sample_repo: SampleRepository = Depends(get_sample_repo),
     storage: HybridImageProvider = Depends(get_storage_provider),
 ):
-    sample = sample_repo.get_sample(filename) or sample_repo.get_sample(
-        re.sub(r"_dup\d+", "", filename)
-    )
-    result = storage.resolve_file_path(filename, sample.image_path if sample else None)
+    image_path: str | None = None
+    if hasattr(sample_repo, "get_sample_image_path"):
+        image_path = sample_repo.get_sample_image_path(filename) or sample_repo.get_sample_image_path(
+            re.sub(r"_dup\d+", "", filename)
+        )
+    else:
+        sample = sample_repo.get_sample(filename) or sample_repo.get_sample(
+            re.sub(r"_dup\d+", "", filename)
+        )
+        image_path = sample.image_path if sample else None
+
+    result = storage.resolve_file_path(filename, image_path)
     if result is None:
         raise HTTPException(status_code=404, detail="Image resource not found.")
+
+    cache_headers = {"Cache-Control": "public, max-age=86400, immutable"}
+    if w is not None:
+        try:
+            thumb = _get_or_create_thumbnail(result, f"{filename}:{image_path or ''}", w)
+            if isinstance(thumb, Path):
+                return FileResponse(thumb, media_type="image/jpeg", headers=cache_headers)
+            return Response(content=thumb, media_type="image/jpeg", headers=cache_headers)
+        except Exception:
+            pass
+
     if isinstance(result, bytes):
-        return StreamingResponse(io.BytesIO(result), media_type="image/jpeg")
+        return StreamingResponse(io.BytesIO(result), media_type="image/jpeg", headers=cache_headers)
     if isinstance(result, Path):
-        return FileResponse(result)
+        return FileResponse(result, headers=cache_headers)
 
 
 @router.get("/{filename}")

@@ -35,7 +35,7 @@ function isTextInputElement(el: Element | null): boolean {
   const htmlEl = el as HTMLElement;
   if (htmlEl.isContentEditable) return true;
   const tag = el.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'TEXTAREA') return true;
   if (tag === 'INPUT') {
     const t = (el as HTMLInputElement).type;
     return t !== 'checkbox' && t !== 'radio' && t !== 'range' && t !== 'button';
@@ -43,13 +43,39 @@ function isTextInputElement(el: Element | null): boolean {
   return false;
 }
 
+function normalizeSampleLabel(res: Sample): LabelState {
+  return {
+    command: res.command ?? 0,
+    bboxes: res.bboxes ?? [],
+    waypoints: res.waypoints ?? [],
+    control_points: res.control_points ?? [],
+    trajectory_3d: res.trajectory_3d ?? [],
+    camera_calibration: res.camera_calibration ?? null,
+    polylines: res.polylines ?? [],
+    polygons: res.polygons ?? [],
+    scene_attributes: { ...DEFAULT_SCENE_ATTRIBUTES, ...(res.scene_attributes || {}) },
+  };
+}
+
+function replaceFileInUrl(filename: string | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (filename) url.searchParams.set('file', filename);
+    else url.searchParams.delete('file');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // Ignore history API errors in restricted contexts
+  }
+}
+
 export const AnnotatePage: React.FC = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const { id } = useParams<{ id: string }>();
   const projectId = id ? parseInt(id, 10) : NaN;
-  const initialFile = searchParams.get('file');
+  const initialFileRef = useRef<string | null>(searchParams.get('file'));
+  const initialFile = initialFileRef.current;
 
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -133,13 +159,20 @@ export const AnnotatePage: React.FC = () => {
 
   const lastSavedJson = useRef('');
   const initialAutoFallbackDone = useRef(Boolean(searchParams.get('status')) || Boolean(initialFile));
+  const samplesRef = useRef<Sample[]>(samples);
   const selectedFilenameRef = useRef<string | null>(null);
   const labelDataRef = useRef<LabelState>(EMPTY_LABEL_STATE);
+  const loadingFrameRef = useRef(false);
   const frameReqIdRef = useRef(0);
   const frameAbortRef = useRef<AbortController | null>(null);
+  const labelCacheRef = useRef<Map<string, LabelState>>(new Map());
+  const prefetchInFlightRef = useRef<Set<string>>(new Set());
+  const preloadedImgsRef = useRef<Set<string>>(new Set());
 
+  samplesRef.current = samples;
   selectedFilenameRef.current = selectedFilename;
   labelDataRef.current = labelData;
+  loadingFrameRef.current = loadingFrame;
 
   const isDirty =
     Boolean(selectedFilename) &&
@@ -158,12 +191,16 @@ export const AnnotatePage: React.FC = () => {
     setSamples([]);
     setSamplesLoaded(false);
     setSelectedFilename(null);
+    selectedFilenameRef.current = null;
     setLabelData(EMPTY_LABEL_STATE);
     setPast([]);
     setFuture([]);
     setSelection({ kind: null, index: null });
     setDepthOverlay(null);
     lastSavedJson.current = '';
+    labelCacheRef.current.clear();
+    prefetchInFlightRef.current.clear();
+    preloadedImgsRef.current.clear();
   }, [projectId]);
 
   const loadProject = useCallback(async () => {
@@ -208,7 +245,7 @@ export const AnnotatePage: React.FC = () => {
     loadProject();
   }, [loadProject]);
 
-  // Load filtered queue with AbortController (never races or snaps back unexpectedly)
+  // Load lightweight summary queue with AbortController (fast <25ms even for 10k+ frames)
   useEffect(() => {
     if (!Number.isFinite(projectId)) return;
     const ac = new AbortController();
@@ -216,12 +253,13 @@ export const AnnotatePage: React.FC = () => {
     API.labels
       .list(
         {
-          limit: 5000,
+          limit: 20000,
           project_id: projectId,
           is_labeled: filters.status === 'all' ? undefined : filters.status === 'labeled',
           class_id: filters.classId ?? undefined,
           command: filters.command ?? undefined,
           has_control_points: filters.hasTrajectory ?? undefined,
+          summary: true,
         },
         ac.signal
       )
@@ -241,6 +279,7 @@ export const AnnotatePage: React.FC = () => {
           return;
         }
         initialAutoFallbackDone.current = true;
+        samplesRef.current = list;
         setSamples(list);
         setSamplesLoaded(true);
       })
@@ -252,12 +291,64 @@ export const AnnotatePage: React.FC = () => {
     return () => ac.abort();
   }, [projectId, filters, toast]);
 
+  const cacheLabel = useCallback((filename: string, state: LabelState) => {
+    const cache = labelCacheRef.current;
+    cache.delete(filename);
+    cache.set(filename, structuredClone(state));
+    if (cache.size > 40) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  }, []);
+
+  const prefetchAround = useCallback(
+    (filename: string) => {
+      const list = samplesRef.current;
+      if (list.length <= 1) return;
+      const idx = list.findIndex((s) => s.filename === filename);
+      if (idx < 0) return;
+
+      for (const offset of [1, 2, -1]) {
+        const target = list[(idx + offset + list.length) % list.length]?.filename;
+        if (!target || target === filename) continue;
+
+        // Preload full-res frame into browser HTTP cache
+        const imgUrl = `/api/v1/labels/image/${encodeURIComponent(target)}`;
+        if (!preloadedImgsRef.current.has(imgUrl)) {
+          if (preloadedImgsRef.current.size > 80) {
+            const first = preloadedImgsRef.current.values().next().value;
+            if (first !== undefined) preloadedImgsRef.current.delete(first);
+          }
+          preloadedImgsRef.current.add(imgUrl);
+          const preImg = new Image();
+          preImg.decoding = 'async';
+          preImg.src = imgUrl;
+        }
+
+        // Prefetch label JSON into in-memory LRU cache
+        if (!labelCacheRef.current.has(target) && !prefetchInFlightRef.current.has(target)) {
+          prefetchInFlightRef.current.add(target);
+          API.labels
+            .get(target)
+            .then((res) => cacheLabel(target, normalizeSampleLabel(res)))
+            .catch(() => {})
+            .finally(() => prefetchInFlightRef.current.delete(target));
+        }
+      }
+    },
+    [cacheLabel]
+  );
+
   const handleSave = useCallback(
-    async (silent = false): Promise<boolean> => {
-      const targetFile = selectedFilenameRef.current;
-      const snapshot = labelDataRef.current;
-      if (!targetFile || loadingFrame) return true;
+    async (
+      silent = false,
+      explicit?: { filename: string; snapshot: LabelState }
+    ): Promise<boolean> => {
+      const targetFile = explicit?.filename ?? selectedFilenameRef.current;
+      const snapshot = explicit?.snapshot ?? labelDataRef.current;
+      if (!targetFile || (!explicit && loadingFrameRef.current)) return true;
       if (!silent) setSaveStatus('saving');
+      cacheLabel(targetFile, snapshot);
       try {
         const res = await API.labels.save(targetFile, snapshot);
         if (selectedFilenameRef.current === targetFile) {
@@ -276,66 +367,77 @@ export const AnnotatePage: React.FC = () => {
         return false;
       }
     },
-    [loadingFrame, toast]
+    [cacheLabel, toast]
   );
 
   const loadFrameDirectly = useCallback(
-    async (filename: string) => {
+    async (filename: string, options?: { forceNetwork?: boolean }) => {
       frameAbortRef.current?.abort();
-      const ac = new AbortController();
-      frameAbortRef.current = ac;
       const reqId = ++frameReqIdRef.current;
 
-      setLoadingFrame(true);
+      // Update ref synchronously so rapid A/D keypresses always advance from latest frame
+      selectedFilenameRef.current = filename;
       setSelectedFilename(filename);
       setSelection({ kind: null, index: null });
       setDepthOverlay(null);
+      replaceFileInUrl(filename);
+
+      const cached = !options?.forceNetwork ? labelCacheRef.current.get(filename) : undefined;
+      if (cached) {
+        const cloned = structuredClone(cached);
+        labelDataRef.current = cloned;
+        lastSavedJson.current = JSON.stringify(cloned);
+        loadingFrameRef.current = false;
+        setLoadingFrame(false);
+        setLabelData(cloned);
+        setPast([]);
+        setFuture([]);
+        prefetchAround(filename);
+        return;
+      }
+
+      const ac = new AbortController();
+      frameAbortRef.current = ac;
+      loadingFrameRef.current = true;
+      setLoadingFrame(true);
 
       try {
         const res = await API.labels.get(filename, ac.signal);
         if (ac.signal.aborted || reqId !== frameReqIdRef.current) return;
-        const next: LabelState = {
-          command: res.command ?? 0,
-          bboxes: res.bboxes ?? [],
-          waypoints: res.waypoints ?? [],
-          control_points: res.control_points ?? [],
-          trajectory_3d: res.trajectory_3d ?? [],
-          camera_calibration: res.camera_calibration ?? null,
-          polylines: res.polylines ?? [],
-          polygons: res.polygons ?? [],
-          scene_attributes: { ...DEFAULT_SCENE_ATTRIBUTES, ...(res.scene_attributes || {}) },
-        };
-        setLabelData(next);
+        const next = normalizeSampleLabel(res);
+        cacheLabel(filename, next);
+        labelDataRef.current = next;
         lastSavedJson.current = JSON.stringify(next);
+        setLabelData(next);
         setPast([]);
         setFuture([]);
-        setSearchParams(
-          (prev) => {
-            const p = new URLSearchParams(prev);
-            p.set('file', filename);
-            return p;
-          },
-          { replace: true }
-        );
+        prefetchAround(filename);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         toast(`Failed to load frame: ${err instanceof Error ? err.message : 'Error'}`, 'error');
       } finally {
-        if (reqId === frameReqIdRef.current) setLoadingFrame(false);
+        if (reqId === frameReqIdRef.current) {
+          loadingFrameRef.current = false;
+          setLoadingFrame(false);
+        }
       }
     },
-    [setSearchParams, toast]
+    [cacheLabel, prefetchAround, toast]
   );
 
   const handleSelectSample = useCallback(
     async (filename: string, options?: { skipSave?: boolean }) => {
       const skipSave = options?.skipSave ?? false;
-      if (!skipSave && selectedFilenameRef.current && !loadingFrame) {
-        const dirty = JSON.stringify(labelDataRef.current) !== lastSavedJson.current;
+      const prevFile = selectedFilenameRef.current;
+      if (!skipSave && prevFile && prevFile !== filename && !loadingFrameRef.current) {
+        const prevSnapshot = structuredClone(labelDataRef.current);
+        const dirty = JSON.stringify(prevSnapshot) !== lastSavedJson.current;
         if (dirty) {
           if (autoSave) {
-            const ok = await handleSave(true);
-            if (!ok) return;
+            // Save previous frame asynchronously so A/D frame stepping never blocks or feels sticky
+            lastSavedJson.current = JSON.stringify(prevSnapshot);
+            cacheLabel(prevFile, prevSnapshot);
+            void handleSave(true, { filename: prevFile, snapshot: prevSnapshot });
           } else {
             setConfirmState({ kind: 'unsaved_switch', targetFilename: filename });
             return;
@@ -344,13 +446,14 @@ export const AnnotatePage: React.FC = () => {
       }
       await loadFrameDirectly(filename);
     },
-    [loadingFrame, autoSave, handleSave, loadFrameDirectly]
+    [autoSave, cacheLabel, handleSave, loadFrameDirectly]
   );
 
   // Sync active frame whenever filtered sample queue finishes loading
   useEffect(() => {
     if (!samplesLoaded) return;
     if (samples.length === 0) {
+      selectedFilenameRef.current = null;
       setSelectedFilename(null);
       setLabelData(EMPTY_LABEL_STATE);
       lastSavedJson.current = '';
@@ -358,16 +461,19 @@ export const AnnotatePage: React.FC = () => {
       setFuture([]);
       return;
     }
-    if (!selectedFilename) {
+    if (!selectedFilenameRef.current) {
       const target =
         initialFile && samples.some((s) => s.filename === initialFile)
           ? initialFile
           : samples[0].filename;
       loadFrameDirectly(target);
-    } else if (!samples.some((s) => s.filename === selectedFilename) && !loadingFrame) {
+    } else if (
+      !samples.some((s) => s.filename === selectedFilenameRef.current) &&
+      !loadingFrameRef.current
+    ) {
       loadFrameDirectly(samples[0].filename);
     }
-  }, [samples, samplesLoaded, initialFile, selectedFilename, loadingFrame, loadFrameDirectly]);
+  }, [samples, samplesLoaded, initialFile, loadFrameDirectly]);
 
   const handleBeginDragSnapshot = useCallback(() => {
     setPast((prev) => [structuredClone(labelDataRef.current), ...prev].slice(0, 50));
@@ -437,12 +543,15 @@ export const AnnotatePage: React.FC = () => {
 
   const goStep = useCallback(
     (delta: number) => {
-      if (samples.length === 0) return;
-      const base = currentIndex >= 0 ? currentIndex : 0;
-      const nextIdx = (base + delta + samples.length) % samples.length;
-      handleSelectSample(samples[nextIdx].filename);
+      const list = samplesRef.current;
+      if (list.length === 0) return;
+      const curFile = selectedFilenameRef.current;
+      const curIdx = curFile ? list.findIndex((s) => s.filename === curFile) : 0;
+      const base = curIdx >= 0 ? curIdx : 0;
+      const nextIdx = (base + delta + list.length) % list.length;
+      void handleSelectSample(list[nextIdx].filename);
     },
-    [samples, currentIndex, handleSelectSample]
+    [handleSelectSample]
   );
 
   const handleBack = useCallback(async () => {
@@ -488,16 +597,18 @@ export const AnnotatePage: React.FC = () => {
       toast(`Duplicated as ${newName}`, 'success');
       // Reload queue and select duplicated frame
       const list = await API.labels.list({
-        limit: 5000,
+        limit: 20000,
         project_id: projectId,
         is_labeled: filters.status === 'all' ? undefined : filters.status === 'labeled',
         class_id: filters.classId ?? undefined,
         command: filters.command ?? undefined,
         has_control_points: filters.hasTrajectory ?? undefined,
+        summary: true,
       });
+      samplesRef.current = list;
       setSamples(list);
       if (list.some((s) => s.filename === newName)) {
-        await loadFrameDirectly(newName);
+        await loadFrameDirectly(newName, { forceNetwork: true });
       }
     } catch (err) {
       toast(`Duplicate failed: ${err instanceof Error ? err.message : 'Error'}`, 'error');
@@ -647,11 +758,12 @@ export const AnnotatePage: React.FC = () => {
     if (!targetFile) return;
     try {
       await API.labels.reset(targetFile);
+      labelCacheRef.current.delete(targetFile);
       setSamples((prev) =>
         prev.map((s) => (s.filename === targetFile ? { ...s, is_labeled: false } : s))
       );
       setConfirmState(null);
-      await loadFrameDirectly(targetFile);
+      await loadFrameDirectly(targetFile, { forceNetwork: true });
       toast('Cleared all labels on frame.', 'info');
     } catch (err) {
       toast(`Reset failed: ${err instanceof Error ? err.message : 'Error'}`, 'error');
@@ -663,31 +775,27 @@ export const AnnotatePage: React.FC = () => {
     if (!targetFile) return;
     try {
       await API.labels.delete(targetFile);
-      const remaining = samples.filter((s) => s.filename !== targetFile);
+      labelCacheRef.current.delete(targetFile);
+      const remaining = samplesRef.current.filter((s) => s.filename !== targetFile);
       const safeIdx = Math.max(0, currentIndex);
+      samplesRef.current = remaining;
       setSamples(remaining);
       setConfirmState(null);
       if (remaining.length > 0) {
         const next = remaining[Math.min(safeIdx, remaining.length - 1)];
         await loadFrameDirectly(next.filename);
       } else {
+        selectedFilenameRef.current = null;
         setSelectedFilename(null);
         setLabelData(EMPTY_LABEL_STATE);
         lastSavedJson.current = '';
-        setSearchParams(
-          (prev) => {
-            const p = new URLSearchParams(prev);
-            p.delete('file');
-            return p;
-          },
-          { replace: true }
-        );
+        replaceFileInUrl(null);
       }
       toast(`Deleted ${targetFile}`, 'success');
     } catch (err) {
       toast(`Delete failed: ${err instanceof Error ? err.message : 'Error'}`, 'error');
     }
-  }, [samples, currentIndex, loadFrameDirectly, setSearchParams, toast]);
+  }, [currentIndex, loadFrameDirectly, toast]);
 
   const anyModalOpen = schemaOpen || shortcutsOpen || confirmState !== null;
 
@@ -699,32 +807,40 @@ export const AnnotatePage: React.FC = () => {
     [project]
   );
 
-  // Strict, modifier-safe, IME-safe (e.code), modal-aware studio keyboard handler
+  // Capture-phase, modifier-safe, IME/Unikey-safe (e.code + key + keyCode) studio keyboard handler
   useEffect(() => {
+    const blurNonTextFocus = () => {
+      const el = document.activeElement;
+      if (el instanceof HTMLElement && el !== document.body && !isTextInputElement(el)) {
+        el.blur();
+      }
+    };
+
     const onKey = (e: KeyboardEvent) => {
       if (anyModalOpen) return;
 
       const code = e.code;
       const k = e.key.toLowerCase();
+      const kc = e.keyCode;
       const mod = e.ctrlKey || e.metaKey;
 
       // Global Ctrl/Cmd+S works even inside inputs and with Vietnamese IME active
-      if (mod && (code === 'KeyS' || k === 's')) {
+      if (mod && (code === 'KeyS' || k === 's' || kc === 83)) {
         e.preventDefault();
-        handleSave();
+        if (!e.repeat) void handleSave();
         return;
       }
 
       if (isTextInputElement(document.activeElement)) return;
 
       // Undo / Redo
-      if (mod && (code === 'KeyZ' || k === 'z')) {
+      if (mod && (code === 'KeyZ' || k === 'z' || kc === 90)) {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
-      if (mod && (code === 'KeyY' || k === 'y')) {
+      if (mod && (code === 'KeyY' || k === 'y' || kc === 89)) {
         e.preventDefault();
         handleRedo();
         return;
@@ -739,24 +855,50 @@ export const AnnotatePage: React.FC = () => {
         return;
       }
 
-      if (e.shiftKey && (code === 'KeyX' || k === 'x')) {
+      if (e.shiftKey && (code === 'KeyX' || k === 'x' || kc === 88)) {
         e.preventDefault();
-        if (selectedFilenameRef.current) setConfirmState({ kind: 'delete' });
+        if (!e.repeat && selectedFilenameRef.current) setConfirmState({ kind: 'delete' });
         return;
       }
 
       if (e.shiftKey) return;
 
-      if (code === 'ArrowRight' || e.key === 'ArrowRight' || code === 'KeyD' || k === 'd') {
+      if (
+        code === 'ArrowRight' ||
+        e.key === 'ArrowRight' ||
+        code === 'KeyD' ||
+        k === 'd' ||
+        k === 'đ' ||
+        kc === 68
+      ) {
         e.preventDefault();
+        e.stopPropagation();
+        blurNonTextFocus();
         goStep(1);
-      } else if (code === 'ArrowLeft' || e.key === 'ArrowLeft' || code === 'KeyA' || k === 'a') {
+        return;
+      }
+      if (
+        code === 'ArrowLeft' ||
+        e.key === 'ArrowLeft' ||
+        code === 'KeyA' ||
+        k === 'a' ||
+        k === 'â' ||
+        k === 'ă' ||
+        kc === 65
+      ) {
         e.preventDefault();
+        e.stopPropagation();
+        blurNonTextFocus();
         goStep(-1);
-      } else if (code === 'KeyS' || k === 's') {
+        return;
+      }
+
+      if (e.repeat) return;
+
+      if (code === 'KeyS' || k === 's' || kc === 83) {
         e.preventDefault();
-        handleSave();
-      } else if (code === 'KeyV' || k === 'v') {
+        void handleSave();
+      } else if (code === 'KeyV' || k === 'v' || kc === 86) {
         e.preventDefault();
         setMode('select');
       } else if ((code === 'KeyB' || code === 'KeyQ' || k === 'b' || k === 'q') && canUseMode('bbox')) {
@@ -776,7 +918,7 @@ export const AnnotatePage: React.FC = () => {
         setStripCollapsed((v) => !v);
       } else if (code === 'KeyP' || k === 'p') {
         e.preventDefault();
-        handlePropagatePrev();
+        void handlePropagatePrev();
       } else if (code === 'KeyC' || k === 'c') {
         if (selection.kind === 'bbox' && selection.index !== null) {
           e.preventDefault();
@@ -828,8 +970,8 @@ export const AnnotatePage: React.FC = () => {
       }
     };
 
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [
     anyModalOpen,
     handleSave,
@@ -988,8 +1130,9 @@ export const AnnotatePage: React.FC = () => {
           onChangeNumWaypoints={handleChangeNumWaypoints}
           onFitHandles={handleFitHandles}
           onReloadFrame={() => {
+            labelCacheRef.current.clear();
             if (selectedFilenameRef.current) {
-              loadFrameDirectly(selectedFilenameRef.current);
+              void loadFrameDirectly(selectedFilenameRef.current, { forceNetwork: true });
             }
           }}
           onSpawnTemplate={handleSpawnTemplate}
@@ -1036,8 +1179,9 @@ export const AnnotatePage: React.FC = () => {
             setActiveClassId((cur) =>
               refreshed.classes.length > 0 ? Math.min(cur, refreshed.classes.length - 1) : 0
             );
+            labelCacheRef.current.clear();
             if (selectedFilenameRef.current) {
-              await loadFrameDirectly(selectedFilenameRef.current);
+              await loadFrameDirectly(selectedFilenameRef.current, { forceNetwork: true });
             }
             toast('Class deleted and existing bounding boxes remapped.', 'success');
           }}

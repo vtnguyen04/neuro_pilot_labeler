@@ -102,6 +102,7 @@ export interface ListSamplesParams {
   weather?: string;
   time_of_day?: string;
   search?: string;
+  summary?: boolean;
 }
 
 export const API = {

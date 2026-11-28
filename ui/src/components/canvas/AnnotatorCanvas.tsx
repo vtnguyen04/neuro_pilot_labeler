@@ -88,6 +88,7 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [imgLoadingSlow, setImgLoadingSlow] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [imgReloadKey, setImgReloadKey] = useState(0);
   const [depthImg, setDepthImg] = useState<HTMLImageElement | null>(null);
@@ -154,25 +155,41 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Load main frame image safely with cancellation & error state
+  // Load main frame image seamlessly without blank-spinner flicker on cached/fast switches
   useEffect(() => {
     let cancelled = false;
     setImgError(false);
-    setImg(null);
+    setImgLoadingSlow(false);
+    const slowTimer = window.setTimeout(() => {
+      if (!cancelled) setImgLoadingSlow(true);
+    }, 180);
+
     const el = new Image();
+    el.decoding = 'async';
     el.onload = () => {
       if (cancelled) return;
+      window.clearTimeout(slowTimer);
+      setImgLoadingSlow(false);
       setImg(el);
       resetTransform();
     };
     el.onerror = () => {
       if (cancelled) return;
+      window.clearTimeout(slowTimer);
+      setImgLoadingSlow(false);
       setImg(null);
       setImgError(true);
     };
     el.src = imgReloadKey > 0 ? `${imageSrc}?retry=${imgReloadKey}` : imageSrc;
+    if (el.complete && el.naturalWidth > 0) {
+      window.clearTimeout(slowTimer);
+      setImgLoadingSlow(false);
+      setImg(el);
+      resetTransform();
+    }
     return () => {
       cancelled = true;
+      window.clearTimeout(slowTimer);
     };
   }, [imageSrc, imgReloadKey, resetTransform]);
 
@@ -405,6 +422,11 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
   }, [draw]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    // Release focus from any sidebar input/select so studio shortcuts (A/D/B/S) never stay stuck
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && activeEl !== document.body) {
+      activeEl.blur();
+    }
     setPickerOpen(false);
     setNewlyCreatedIdx(null);
 
@@ -776,13 +798,21 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
           </button>
         </div>
       ) : img ? (
-        <canvas
-          ref={canvasRef}
-          onMouseDown={handleMouseDown}
-          onDoubleClick={handleDoubleClick}
-          onContextMenu={(e) => e.preventDefault()}
-          className={`block ring-1 ring-white/[0.09] shadow-[0_12px_40px_rgba(0,0,0,0.55)] ${canvasCursorClass}`}
-        />
+        <>
+          <canvas
+            ref={canvasRef}
+            onMouseDown={handleMouseDown}
+            onDoubleClick={handleDoubleClick}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`block ring-1 ring-white/[0.09] shadow-[0_12px_40px_rgba(0,0,0,0.55)] ${canvasCursorClass}`}
+          />
+          {imgLoadingSlow && (
+            <div className="pointer-events-none absolute top-3 right-3 px-2.5 py-1 rounded-full bg-[#14161a]/90 border border-white/[0.1] flex items-center gap-2 text-[13px] text-zinc-300">
+              <div className="w-3.5 h-3.5 border-2 border-white/15 border-t-blue-500 rounded-full animate-spin" />
+              <span className="font-mono">Loading...</span>
+            </div>
+          )}
+        </>
       ) : (
         <div className="flex flex-col items-center gap-3 text-zinc-400">
           <div className="w-7 h-7 border-2 border-white/10 border-t-blue-500 rounded-full animate-spin" />

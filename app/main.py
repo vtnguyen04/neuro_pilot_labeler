@@ -2,7 +2,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .core.config import Config
@@ -10,6 +11,7 @@ from .routers import assist_router, label_router, upload_router, version_router
 
 app = FastAPI(title=Config.PROJECT_NAME)
 
+app.add_middleware(GZipMiddleware, minimum_size=512)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -23,6 +25,11 @@ app.include_router(label_router.router)
 app.include_router(version_router.router)
 app.include_router(upload_router.router)
 app.include_router(assist_router.router)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204, headers={"Cache-Control": "public, max-age=86400"})
 
 # UI Configuration
 ui_dist = Path(__file__).resolve().parent.parent / "ui" / "dist"

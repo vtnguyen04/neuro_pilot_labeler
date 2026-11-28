@@ -44,6 +44,17 @@ class SampleRepository(BaseRepository, ISampleRepository):
                 """
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_is_labeled ON samples(is_labeled)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_samples_project_name "
+                "ON samples(project_id, image_name)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_samples_project_labeled_name "
+                "ON samples(project_id, is_labeled, image_name)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_samples_image_path ON samples(image_path)"
+            )
             conn.commit()
 
     @staticmethod
@@ -120,17 +131,8 @@ class SampleRepository(BaseRepository, ISampleRepository):
             "FROM samples"
         )
         clauses, params = self._build_filter_clause(
-            is_labeled,
-            split,
-            project_id,
-            class_id,
-            command,
-            has_control_points,
-            has_lanes,
-            has_polygons,
-            weather,
-            time_of_day,
-            search,
+            is_labeled, split, project_id, class_id, command,
+            has_control_points, has_lanes, has_polygons, weather, time_of_day, search,
         )
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
@@ -140,6 +142,49 @@ class SampleRepository(BaseRepository, ISampleRepository):
         with self._get_connection() as conn:
             rows = conn.execute(query, params).fetchall()
             return [Sample.from_row(dict(row)) for row in rows]
+
+    def get_sample_summaries(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        is_labeled: bool | None = None,
+        split: str | None = None,
+        project_id: int | None = None,
+        class_id: int | None = None,
+        command: int | None = None,
+        has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lightweight queue query skipping heavy JSON column deserialization."""
+        query = "SELECT image_name AS filename, is_labeled, updated_at FROM samples"
+        clauses, params = self._build_filter_clause(
+            is_labeled, split, project_id, class_id, command,
+            has_control_points, has_lanes, has_polygons, weather, time_of_day, search,
+        )
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY image_name ASC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        with self._get_connection() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [
+                {"filename": r["filename"], "is_labeled": bool(r["is_labeled"]), "updated_at": r["updated_at"]}
+                for r in rows
+            ]
+
+    def get_sample_image_path(self, filename: str) -> str | None:
+        """Fast single-column lookup for image serving without parsing annotation JSON."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT image_path FROM samples WHERE image_name = ?",
+                (filename,),
+            ).fetchone()
+            return str(row["image_path"]) if row and row["image_path"] else None
 
     def get_sample(self, filename: str) -> Sample | None:
         with self._get_connection() as conn:
@@ -193,17 +238,8 @@ class SampleRepository(BaseRepository, ISampleRepository):
         search: str | None = None,
     ) -> list[str]:
         clauses, params = self._build_filter_clause(
-            is_labeled,
-            split,
-            project_id,
-            class_id,
-            command,
-            has_control_points,
-            has_lanes,
-            has_polygons,
-            weather,
-            time_of_day,
-            search,
+            is_labeled, split, project_id, class_id, command,
+            has_control_points, has_lanes, has_polygons, weather, time_of_day, search,
         )
         if not clauses:
             return []
@@ -227,17 +263,8 @@ class SampleRepository(BaseRepository, ISampleRepository):
         search: str | None = None,
     ) -> list[str]:
         clauses, params = self._build_filter_clause(
-            is_labeled,
-            split,
-            project_id,
-            class_id,
-            command,
-            has_control_points,
-            has_lanes,
-            has_polygons,
-            weather,
-            time_of_day,
-            search,
+            is_labeled, split, project_id, class_id, command,
+            has_control_points, has_lanes, has_polygons, weather, time_of_day, search,
         )
         if not clauses:
             return []
@@ -283,23 +310,28 @@ class SampleRepository(BaseRepository, ISampleRepository):
 
     def get_stats(self, project_id: int | None = None) -> dict[str, Any]:
         with self._get_connection() as conn:
-
-            def _count(split: str | None = None, labeled: bool | None = None) -> int:
-                clauses, params = self._build_filter_clause(
-                    is_labeled=labeled, split=split, project_id=project_id
-                )
-                sql = "SELECT COUNT(*) FROM samples" + (
-                    " WHERE " + " AND ".join(clauses) if clauses else ""
-                )
-                return int(conn.execute(sql, params).fetchone()[0])
-
+            where_sql = " WHERE project_id = ?" if project_id is not None else ""
+            params = [project_id] if project_id is not None else []
+            row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN is_labeled = 1 THEN 1 ELSE 0 END), 0) AS labeled,
+                    COALESCE(SUM(CASE WHEN image_path LIKE '%/raw/%' THEN 1 ELSE 0 END), 0) AS raw,
+                    COALESCE(SUM(CASE WHEN image_path LIKE '%/train/%' THEN 1 ELSE 0 END), 0) AS train,
+                    COALESCE(SUM(CASE WHEN image_path LIKE '%/val/%' THEN 1 ELSE 0 END), 0) AS val,
+                    COALESCE(SUM(CASE WHEN image_path LIKE '%/test/%' THEN 1 ELSE 0 END), 0) AS test
+                FROM samples{where_sql}
+                """,
+                params,
+            ).fetchone()
             return {
-                "raw": _count("raw"),
-                "train": _count("train"),
-                "val": _count("val"),
-                "test": _count("test"),
-                "labeled": _count(labeled=True),
-                "total": _count(),
+                "raw": int(row["raw"] or 0),
+                "train": int(row["train"] or 0),
+                "val": int(row["val"] or 0),
+                "test": int(row["test"] or 0),
+                "labeled": int(row["labeled"] or 0),
+                "total": int(row["total"] or 0),
             }
 
     def get_analytics(self, project_id: int) -> dict[str, Any]:
