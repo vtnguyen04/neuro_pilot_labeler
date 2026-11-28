@@ -14,6 +14,7 @@ import {
   clamp01,
   distPx,
   handleCursorClass,
+  hitTestBBox,
   hitTestResizeHandlePx,
   ResizeHandle,
   sampleCatmullRomSpline,
@@ -99,12 +100,15 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
   const [draftPoints, setDraftPoints] = useState<Waypoint[]>([]);
   const [cursor, setCursor] = useState<Waypoint>({ x: 0.5, y: 0.5 });
   const [spacePressed, setSpacePressed] = useState(false);
+  const [shiftPressed, setShiftPressed] = useState(false);
   const [hoverHandle, setHoverHandle] = useState<ResizeHandle | null>(null);
+  const [hoverBox, setHoverBox] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [newlyCreatedIdx, setNewlyCreatedIdx] = useState<number | null>(null);
 
   // Refs for fresh values inside global mouse listeners without re-binding every pixel
   const dragRef = useRef<DragState | null>(null);
+  const dragSnapshottedRef = useRef(false);
   const boxStartRef = useRef<Waypoint | null>(null);
   const labelDataRef = useRef(labelData);
   dragRef.current = drag;
@@ -360,8 +364,8 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       );
     }
 
-    // Subtle precision crosshair only in drawing modes
-    if (!spacePressed && mode !== 'select' && !drag) {
+    // Subtle precision crosshair only when actively drawing (hide when hovering box/handle to edit)
+    if (!spacePressed && mode !== 'select' && !drag && !hoverHandle && !(hoverBox && !shiftPressed)) {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
       ctx.lineWidth = 1 / transform.scale;
       ctx.beginPath();
@@ -390,6 +394,9 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     activeLaneType,
     activePolygonIdx,
     spacePressed,
+    shiftPressed,
+    hoverHandle,
+    hoverBox,
     drag,
   ]);
 
@@ -403,7 +410,9 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
 
     if (spacePressed || e.altKey || e.button === 1) {
       e.preventDefault();
-      setDrag({ type: 'pan', startX: e.clientX, startY: e.clientY });
+      const panDrag: DragState = { type: 'pan', startX: e.clientX, startY: e.clientY };
+      dragRef.current = panDrag;
+      setDrag(panDrag);
       return;
     }
 
@@ -439,19 +448,30 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       selection,
       draftPoints,
       visibility,
-      numWaypoints
+      numWaypoints,
+      e.clientX,
+      e.clientY,
+      e.shiftKey
     );
 
     if (outcome.commitDraft) commitDraft();
     if (outcome.selection !== undefined) onSelect(outcome.selection);
     if (outcome.drag && outcome.drag.type !== 'pan') {
-      // Snapshot ONCE before continuous mousemove updates begin
-      onBeginDragSnapshot();
+      if (outcome.drag.type === 'bbox_move') {
+        // Defer undo snapshot until pointer actually moves >= 3px so single-click select stays clean
+        dragSnapshottedRef.current = false;
+      } else {
+        onBeginDragSnapshot();
+        dragSnapshottedRef.current = true;
+      }
     }
     if (outcome.patch) {
       onUpdate(outcome.patch, { recordHistory: !outcome.drag });
     }
-    if (outcome.drag) setDrag(outcome.drag);
+    if (outcome.drag) {
+      dragRef.current = outcome.drag;
+      setDrag(outcome.drag);
+    }
     if (outcome.addDraftPoint) {
       setDraftPoints((prev) => {
         const last = prev[prev.length - 1];
@@ -461,7 +481,10 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
         return [...prev, outcome.addDraftPoint!];
       });
     }
-    if (outcome.startBox) setBoxStart(outcome.startBox);
+    if (outcome.startBox) {
+      boxStartRef.current = outcome.startBox;
+      setBoxStart(outcome.startBox);
+    }
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
@@ -493,23 +516,28 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       setCursor(world);
 
       if (!curDrag) {
-        if (
-          visibility.bboxes &&
-          selection.kind === 'bbox' &&
-          selection.index !== null &&
-          labelDataRef.current.bboxes[selection.index]
-        ) {
-          const h = hitTestResizeHandlePx(
-            world,
-            labelDataRef.current.bboxes[selection.index],
-            cssSize.w,
-            cssSize.h,
-            transform.scale,
-            9
-          );
-          setHoverHandle(h);
+        if (visibility.bboxes && (mode === 'bbox' || mode === 'select')) {
+          if (
+            selection.kind === 'bbox' &&
+            selection.index !== null &&
+            labelDataRef.current.bboxes[selection.index]
+          ) {
+            const h = hitTestResizeHandlePx(
+              world,
+              labelDataRef.current.bboxes[selection.index],
+              cssSize.w,
+              cssSize.h,
+              transform.scale,
+              11
+            );
+            setHoverHandle(h);
+          } else {
+            setHoverHandle(null);
+          }
+          setHoverBox(hitTestBBox(world, labelDataRef.current.bboxes) !== -1);
         } else {
           setHoverHandle(null);
+          setHoverBox(false);
         }
         return;
       }
@@ -520,6 +548,14 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
         dragRef.current = nextPan;
         setDrag(nextPan);
         return;
+      }
+
+      if (curDrag.type === 'bbox_move' && !dragSnapshottedRef.current) {
+        if (Math.hypot(e.clientX - curDrag.startClientX, e.clientY - curDrag.startClientY) < 3) {
+          return;
+        }
+        onBeginDragSnapshot();
+        dragSnapshottedRef.current = true;
       }
 
       const unclampedWorld = curDrag.type === 'bbox_move' ? toWorld(e.clientX, e.clientY, false) : world;
@@ -553,6 +589,7 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
       }
       if (dragRef.current) {
         dragRef.current = null;
+        dragSnapshottedRef.current = false;
         setDrag(null);
       }
     };
@@ -568,10 +605,12 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     handlePan,
     onUpdate,
     onSelect,
+    onBeginDragSnapshot,
     activeClassId,
     classNames.length,
     numWaypoints,
     visibility.bboxes,
+    mode,
     selection,
     cssSize,
     transform.scale,
@@ -592,6 +631,7 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftPressed(true);
       if (modalOpen || isTypingTarget()) return;
 
       if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -645,8 +685,12 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
+      if (e.key === 'Shift') setShiftPressed(false);
     };
-    const onBlur = () => setSpacePressed(false);
+    const onBlur = () => {
+      setSpacePressed(false);
+      setShiftPressed(false);
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -700,9 +744,10 @@ export const AnnotatorCanvas: React.FC<AnnotatorCanvasProps> = ({
     if (drag?.type === 'bbox_move') return 'cursor-move';
     if (drag?.type === 'bbox_resize') return handleCursorClass(drag.handle);
     if (hoverHandle) return handleCursorClass(hoverHandle);
+    if (hoverBox && !(mode === 'bbox' && shiftPressed)) return 'cursor-move';
     if (mode === 'select') return 'cursor-default';
     return 'cursor-crosshair';
-  }, [drag, spacePressed, hoverHandle, mode]);
+  }, [drag, spacePressed, hoverHandle, hoverBox, shiftPressed, mode]);
 
   const zoomPct = Math.round(transform.scale * 100);
 

@@ -199,3 +199,60 @@ def test_api_save_missing_sample_returns_404(tmp_path: Path, monkeypatch):
     client = TestClient(app)
     res = client.post("/api/v1/labels/does_not_exist.jpg", json={"command": 0, "bboxes": [], "waypoints": []})
     assert res.status_code == 404
+
+
+def test_assist_v2_catalog_and_multitask_extraction(tmp_path: Path, monkeypatch):
+    from app.services.assist_service import AssistService
+    from app.services.assist_worker import _extract_multitask_output
+    from app.utils.spline import fit_bspline_handles
+
+    fake_ckpt = tmp_path / "pilot_mhp_v2.pt"
+    fake_ckpt.write_bytes(b"pt")
+    monkeypatch.setenv("NEUROPILOT_V2_CKPT", str(fake_ckpt))
+
+    svc = AssistService()
+    monkeypatch.setattr(svc, "_backend_ready", lambda: True)
+    models = {m["id"]: m for m in svc.list_models()}
+    assert "pilot_mhp_v2" in models
+    assert models["pilot_mhp_v2"]["available"] is True
+    assert models["pilot_mhp_v2"]["checkpoint"] == str(fake_ckpt)
+
+    # Normalized [0, 1] detections + 33 waypoints (matching NeuroPilot v2 output)
+    wps = [[0.5 + 0.002 * i, 0.9 - 0.015 * i] for i in range(33)]
+    boxes, pts = _extract_multitask_output(
+        {
+            "detections": [
+                [0.10, 0.20, 0.30, 0.50, 0.82, 4],
+                [0.40, 0.40, 0.50, 0.50, 0.12, 2],  # below threshold
+            ],
+            "waypoints": wps,
+        },
+        img_w=640,
+        img_h=480,
+        conf_thres=0.35,
+        include_bboxes=True,
+        include_waypoints=True,
+    )
+    assert len(boxes) == 1
+    assert boxes[0]["category"] == 4
+    assert abs(boxes[0]["cx"] - 0.20) < 1e-4
+    assert abs(boxes[0]["w"] - 0.20) < 1e-4
+    assert len(pts) == 33
+
+    # Pixel-space detections (> 1.5) normalize cleanly against img_wh
+    px_boxes, no_pts = _extract_multitask_output(
+        {"boxes": [[64.0, 96.0, 192.0, 240.0, 0.9, 1]], "img_wh": (640, 480)},
+        img_w=640,
+        img_h=480,
+        conf_thres=0.5,
+        include_bboxes=True,
+        include_waypoints=False,
+    )
+    assert len(px_boxes) == 1
+    assert abs(px_boxes[0]["cx"] - 0.20) < 1e-4
+    assert no_pts == []
+
+    # C2 B-spline control handles fitted cleanly
+    handles = fit_bspline_handles(pts, num_handles=4)
+    assert len(handles) == 4
+    assert all(0.0 <= h["x"] <= 1.0 and 0.0 <= h["y"] <= 1.0 for h in handles)

@@ -108,9 +108,13 @@ class PropagateRequest(BaseModel):
 
 
 class AssistRequest(BaseModel):
-    models: list[str] = Field(default_factory=lambda: ["autospeed2", "autosteer2"])
-    conf_thres: float = 0.45
+    models: list[str] = Field(default_factory=lambda: ["pilot_mhp_v2"])
+    conf_thres: float = 0.35
+    command: int = 0
+    include_bboxes: bool = True
+    include_waypoints: bool = True
     include_depth_overlay: bool = False
+    checkpoint_path: str | None = None
 
 
 class ResampleTrajectoriesRequest(BaseModel):

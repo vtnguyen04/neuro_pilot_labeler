@@ -149,6 +149,7 @@ export interface AssistModelInfo {
   name: string;
   mode: string;
   available: boolean;
+  checkpoint?: string | null;
   reason: string;
 }
 
@@ -156,6 +157,7 @@ export interface AssistDraft {
   bboxes: BBox[];
   polylines: Polyline[];
   waypoints: Waypoint[];
+  control_points?: Waypoint[];
   scene_attributes: Partial<SceneAttributes>;
   depth_overlay: string | null;
   ran_models: string[];

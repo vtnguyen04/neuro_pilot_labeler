@@ -261,16 +261,26 @@ export const API = {
     listModels: () => fetchJSON<AssistModelInfo[]>('/assist/models'),
     predict: (
       filename: string,
-      models: string[],
-      confThres: number = 0.45,
-      includeDepthOverlay: boolean = false
+      options: {
+        models: string[];
+        confThres?: number;
+        command?: number;
+        includeBBoxes?: boolean;
+        includeWaypoints?: boolean;
+        includeDepthOverlay?: boolean;
+        checkpointPath?: string | null;
+      }
     ) =>
       fetchJSON<AssistDraft>(`/assist/predict/${encodeURIComponent(filename)}`, {
         method: 'POST',
         body: JSON.stringify({
-          models,
-          conf_thres: confThres,
-          include_depth_overlay: includeDepthOverlay,
+          models: options.models,
+          conf_thres: options.confThres ?? 0.35,
+          command: options.command ?? 0,
+          include_bboxes: options.includeBBoxes ?? true,
+          include_waypoints: options.includeWaypoints ?? true,
+          include_depth_overlay: options.includeDepthOverlay ?? false,
+          checkpoint_path: options.checkpointPath?.trim() || null,
         }),
       }),
   },

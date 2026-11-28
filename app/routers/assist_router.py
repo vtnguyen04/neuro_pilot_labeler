@@ -37,7 +37,11 @@ def predict_assist(
             image_source=resolved,
             models=payload.models,
             conf_thres=payload.conf_thres,
+            command=payload.command,
+            include_bboxes=payload.include_bboxes,
+            include_waypoints=payload.include_waypoints,
             include_depth_overlay=payload.include_depth_overlay,
+            checkpoint_path=payload.checkpoint_path,
         )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

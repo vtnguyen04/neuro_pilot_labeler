@@ -25,7 +25,14 @@ const MIN_BOX_SIZE = 0.002;
 
 export type DragState =
   | { type: 'pan'; startX: number; startY: number }
-  | { type: 'bbox_move'; index: number; startWorld: Waypoint; origBox: BBox }
+  | {
+      type: 'bbox_move';
+      index: number;
+      startWorld: Waypoint;
+      origBox: BBox;
+      startClientX: number;
+      startClientY: number;
+    }
   | { type: 'bbox_resize'; index: number; handle: ResizeHandle; origBox: BBox }
   | { type: 'lane_pt'; laneIdx: number; ptIdx: number }
   | { type: 'poly_pt'; polyIdx: number; ptIdx: number }
@@ -149,7 +156,10 @@ export function resolveCanvasPointerDown(
   selection: CanvasSelection,
   draftPoints: Waypoint[],
   visibility: LayerVisibility,
-  numWaypoints = 33
+  numWaypoints = 33,
+  clientX = 0,
+  clientY = 0,
+  shiftKey = false
 ): PointerDownOutcome {
   const vertexHitPx = 10;
 
@@ -268,24 +278,39 @@ export function resolveCanvasPointerDown(
     return { addDraftPoint: world };
   }
 
-  // BBox drawing mode: allow resizing currently selected bbox handles, otherwise ALWAYS start new box
-  // (enables drawing overlapping/nested boxes like a pedestrian inside a crosswalk/car region!)
+  // BBox mode: click existing box to select/move/resize directly; click empty space or Shift+Drag to draw
   if (mode === 'bbox') {
     if (!visibility.bboxes) return {};
-    if (
-      selection.kind === 'bbox' &&
-      selection.index !== null &&
-      labelData.bboxes[selection.index]
-    ) {
-      const box = labelData.bboxes[selection.index];
-      const handle = hitTestResizeHandlePx(world, box, canvasW, canvasH, scale, 9);
-      if (handle) {
+    if (!shiftKey) {
+      if (
+        selection.kind === 'bbox' &&
+        selection.index !== null &&
+        labelData.bboxes[selection.index]
+      ) {
+        const box = labelData.bboxes[selection.index];
+        const handle = hitTestResizeHandlePx(world, box, canvasW, canvasH, scale, 11);
+        if (handle) {
+          return {
+            drag: {
+              type: 'bbox_resize',
+              index: selection.index,
+              handle,
+              origBox: { ...box },
+            },
+          };
+        }
+      }
+      const boxIdx = hitTestBBox(world, labelData.bboxes);
+      if (boxIdx !== -1) {
         return {
+          selection: { kind: 'bbox', index: boxIdx },
           drag: {
-            type: 'bbox_resize',
-            index: selection.index,
-            handle,
-            origBox: { ...box },
+            type: 'bbox_move',
+            index: boxIdx,
+            startWorld: { ...world },
+            origBox: { ...labelData.bboxes[boxIdx] },
+            startClientX: clientX,
+            startClientY: clientY,
           },
         };
       }
@@ -301,7 +326,7 @@ export function resolveCanvasPointerDown(
       labelData.bboxes[selection.index]
     ) {
       const box = labelData.bboxes[selection.index];
-      const handle = hitTestResizeHandlePx(world, box, canvasW, canvasH, scale, 9);
+      const handle = hitTestResizeHandlePx(world, box, canvasW, canvasH, scale, 11);
       if (handle) {
         return {
           drag: {
@@ -323,6 +348,8 @@ export function resolveCanvasPointerDown(
           index: boxIdx,
           startWorld: { ...world },
           origBox: { ...labelData.bboxes[boxIdx] },
+          startClientX: clientX,
+          startClientY: clientY,
         },
       };
     }

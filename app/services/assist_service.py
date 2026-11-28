@@ -1,18 +1,30 @@
-"""Model-assisted auto-labeling service powered by NeuroPilot Zoo checkpoints."""
+"""Model-assisted auto-labeling service powered by NeuroPilot checkpoints.
+
+Supports both direct in-process inference (when `torch` and `neuro_pilot` are installed in the
+current environment) and a persistent warm GPU worker subprocess (`NEUROPILOT_PYTHON`) when the
+labeler server runs in a lightweight virtual environment.
+"""
 
 from __future__ import annotations
 
+import atexit
 import base64
+import json
 import os
+import subprocess
 import sys
-import uuid
+import threading
 from pathlib import Path
 from typing import Any
 
-import cv2
-import numpy as np
+from ..utils.spline import fit_bspline_handles
 
 MODEL_CATALOG: dict[str, dict[str, str]] = {
+    "pilot_mhp_v2": {
+        "name": "NeuroPilot v2 (Waypoints + BBox)",
+        "rel_pt": "pilot_mhp_v2.pt",
+        "mode": "multitask",
+    },
     "autospeed2": {
         "name": "CIPO & Vehicle Detector",
         "rel_pt": "perception/cipo.pt",
@@ -49,7 +61,23 @@ def _discover_models_dir() -> Path | None:
     return local_dir if local_dir.is_dir() else None
 
 
-def _ensure_neuropilot_importable() -> bool:
+def _resolve_checkpoint_path(model_id: str) -> Path | None:
+    if model_id == "pilot_mhp_v2":
+        env_ckpt = os.environ.get("NEUROPILOT_V2_CKPT")
+        if env_ckpt and Path(env_ckpt).is_file():
+            return Path(env_ckpt)
+    root = _discover_models_dir()
+    if root and model_id in MODEL_CATALOG:
+        cand = root / MODEL_CATALOG[model_id]["rel_pt"]
+        if cand.is_file():
+            return cand
+        flat = root / Path(MODEL_CATALOG[model_id]["rel_pt"]).name
+        if flat.is_file():
+            return flat
+    return None
+
+
+def _in_process_ready() -> bool:
     e2e_dir = os.environ.get("NEUROPILOT_E2E_DIR")
     if e2e_dir and Path(e2e_dir).is_dir() and e2e_dir not in sys.path:
         sys.path.insert(0, e2e_dir)
@@ -62,138 +90,173 @@ def _ensure_neuropilot_importable() -> bool:
         return False
 
 
+def _discover_worker_python() -> str | None:
+    env_py = os.environ.get("NEUROPILOT_PYTHON")
+    if env_py and Path(env_py).is_file():
+        return env_py
+    return None
+
+
+class _WorkerBridge:
+    """Thread-safe persistent worker process keeping GPU checkpoints hot across frames."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._python_path: str | None = None
+        self._verified: bool | None = None
+        atexit.register(self.close)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._proc is not None:
+                try:
+                    self._proc.terminate()
+                    self._proc.wait(timeout=2)
+                except Exception:
+                    pass
+                self._proc = None
+
+    def _ensure_started(self, py_exec: str) -> subprocess.Popen[str]:
+        if self._proc is not None and self._proc.poll() is None and self._python_path == py_exec:
+            return self._proc
+        worker_script = Path(__file__).resolve().with_name("assist_worker.py")
+        env = os.environ.copy()
+        self._proc = subprocess.Popen(
+            [py_exec, str(worker_script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        self._python_path = py_exec
+        return self._proc
+
+    def call(self, payload: dict[str, Any]) -> dict[str, Any]:
+        py_exec = _discover_worker_python()
+        if not py_exec:
+            raise RuntimeError("Set NEUROPILOT_PYTHON (or install torch & neuro_pilot) for AI assist.")
+        with self._lock:
+            proc = self._ensure_started(py_exec)
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(json.dumps(payload) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            if not line:
+                self._proc = None
+                raise RuntimeError("AI assist worker exited unexpectedly.")
+            resp = json.loads(line)
+            if not resp.get("ok"):
+                raise RuntimeError(resp.get("error", "AI assist worker error"))
+            return resp
+
+    def is_ready(self) -> bool:
+        py_exec = _discover_worker_python()
+        if not py_exec:
+            return False
+        if self._verified is not None and self._python_path == py_exec:
+            return self._verified
+        try:
+            resp = self.call({"cmd": "ping"})
+            self._verified = bool(resp.get("ok"))
+        except Exception:
+            self._verified = False
+        return self._verified
+
+
 class AssistService:
     """Lazy-cached inference bridge turning NeuroPilot `.pt` outputs into label drafts."""
 
     _cache: dict[str, Any] = {}
+    _worker = _WorkerBridge()
+
+    def _backend_ready(self) -> bool:
+        return _in_process_ready() or self._worker.is_ready()
 
     def list_models(self) -> list[dict[str, Any]]:
-        root = _discover_models_dir()
-        can_import = _ensure_neuropilot_importable()
+        can_run = self._backend_ready()
         items: list[dict[str, Any]] = []
         for key, meta in MODEL_CATALOG.items():
-            pt_file = (root / meta["rel_pt"]) if root else None
+            pt_file = _resolve_checkpoint_path(key)
             exists = bool(pt_file and pt_file.is_file())
             items.append(
                 {
                     "id": key,
                     "name": meta["name"],
                     "mode": meta["mode"],
-                    "available": bool(can_import and exists),
+                    "available": bool(can_run and exists),
+                    "checkpoint": str(pt_file) if exists else None,
                     "reason": (
                         "ready"
-                        if (can_import and exists)
-                        else ("missing checkpoint" if can_import else "neuro_pilot/torch not in env")
+                        if (can_run and exists)
+                        else ("missing checkpoint" if can_run else "neuro_pilot/torch not configured")
                     ),
                 }
             )
         return items
 
-    def _get_model(self, model_id: str) -> Any:
-        if model_id in self._cache:
-            return self._cache[model_id]
-        if model_id not in MODEL_CATALOG:
-            raise ValueError(f"Unknown assist model: {model_id}")
-        if not _ensure_neuropilot_importable():
-            raise RuntimeError("Install torch & neuro_pilot (or set NEUROPILOT_E2E_DIR) for AI assist.")
-        root = _discover_models_dir()
-        pt_file = (root / MODEL_CATALOG[model_id]["rel_pt"]) if root else None
-        if not pt_file or not pt_file.is_file():
-            raise FileNotFoundError(f"Checkpoint not found for '{model_id}'. Set NEUROPILOT_MODELS_DIR.")
-
-        import torch
-        from neuro_pilot import NeuroPilot
-
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        runner = NeuroPilot(pt_file, device=dev)
-        self._cache[model_id] = runner
-        return runner
-
-    @staticmethod
-    def _decode_bgr(image_source: Path | bytes) -> np.ndarray:
-        if isinstance(image_source, bytes):
-            arr = np.frombuffer(image_source, dtype=np.uint8)
-            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        else:
-            img = cv2.imread(str(image_source), cv2.IMREAD_COLOR)
-        if img is None:
-            raise ValueError("Unable to decode image for AI assist")
-        return img
-
     def run_assist(
         self,
         image_source: Path | bytes,
         models: list[str],
-        conf_thres: float = 0.45,
+        conf_thres: float = 0.35,
+        command: int = 0,
+        include_bboxes: bool = True,
+        include_waypoints: bool = True,
         include_depth_overlay: bool = False,
+        checkpoint_path: str | None = None,
     ) -> dict[str, Any]:
-        bgr = self._decode_bgr(image_source)
-        draft: dict[str, Any] = {
-            "bboxes": [],
-            "polylines": [],
-            "waypoints": [],
-            "scene_attributes": {},
-            "depth_overlay": None,
-            "ran_models": [],
-        }
-
         requested = list(models)
         if include_depth_overlay and "scene3d" not in requested:
             requested.append("scene3d")
 
-        for mid in requested:
-            runner = self._get_model(mid)
-            if mid == "autospeed2":
-                out = runner.predict(bgr, conf=conf_thres)
-                for idx, (x1, y1, x2, y2, score, cid) in enumerate(out["boxes"]):
-                    draft["bboxes"].append(
-                        {
-                            "cx": float(((x1 + x2) / 2.0) / 1024.0),
-                            "cy": float(((y1 + y2) / 2.0) / 512.0),
-                            "w": float((x2 - x1) / 1024.0),
-                            "h": float((y2 - y1) / 512.0),
-                            "category": 0,
-                            "id": f"ai_box_{uuid.uuid4().hex[:8]}_{idx}",
-                            "confidence": round(float(score), 3),
-                            "is_cipo": cid == 1,
-                            "attributes": {"autospeed_cls": int(cid)},
-                        }
+        specs: list[dict[str, str]] = []
+        if checkpoint_path and checkpoint_path.strip():
+            ckpt = Path(checkpoint_path.strip()).expanduser()
+            if not ckpt.is_file():
+                raise FileNotFoundError(f"Checkpoint not found: {ckpt}")
+            specs.append({"id": "custom", "path": str(ckpt)})
+        else:
+            for mid in requested:
+                if mid not in MODEL_CATALOG:
+                    raise ValueError(f"Unknown assist model: {mid}")
+                pt_file = _resolve_checkpoint_path(mid)
+                if not pt_file or not pt_file.is_file():
+                    raise FileNotFoundError(
+                        f"Checkpoint not found for '{mid}'. Set NEUROPILOT_V2_CKPT or NEUROPILOT_MODELS_DIR."
                     )
-            elif mid == "autosteer2":
-                out = runner.predict(bgr)
-                pts = [{"x": round(x / 1024.0, 4), "y": round(y / 512.0, 4)} for x, y in out["points"]]
-                if len(pts) >= 2:
-                    step = max(1, len(pts) // 12)
-                    draft["polylines"].append(
-                        {
-                            "id": f"ai_ego_lane_{uuid.uuid4().hex[:8]}",
-                            "points": pts[::step],
-                            "lane_type": "center",
-                            "style": "dashed",
-                            "confidence": 0.9,
-                        }
-                    )
-            elif mid == "autodrive":
-                out = runner.predict(bgr)
-                draft["scene_attributes"]["cipo_distance_m"] = round(float(out["distance_m"]), 1)
-                draft["scene_attributes"]["curvature"] = round(float(out["curvature"]), 5)
-            elif mid == "scene3d":
-                out = runner.predict(bgr)
-                ok, png_buf = cv2.imencode(".png", out["depth_vis"])
-                if ok:
-                    b64 = base64.b64encode(png_buf.tobytes()).decode("ascii")
-                    draft["depth_overlay"] = f"data:image/png;base64,{b64}"
-            elif mid == "openpilot_small":
-                out = runner.predict(bgr, wide_img=bgr)
-                plan = out["plan"]
-                pts = []
-                for idx in np.linspace(0, min(15, len(plan) - 1), 10, dtype=int):
-                    dx = float(plan[idx, 0])
-                    dy = float(plan[idx, 1])
-                    norm_x = float(np.clip(0.5 + dy / max(dx + 4.0, 4.0) * 1.2, 0.05, 0.95))
-                    norm_y = float(np.clip(0.92 - (idx / 16.0) * 0.48, 0.25, 0.95))
-                    pts.append({"x": round(norm_x, 4), "y": round(norm_y, 4)})
-                draft["waypoints"] = pts
-            draft["ran_models"].append(mid)
+                specs.append({"id": mid, "path": str(pt_file)})
+
+        if not specs:
+            raise ValueError("Select at least one assist model or provide a checkpoint path.")
+
+        req_payload: dict[str, Any] = {
+            "specs": specs,
+            "conf_thres": conf_thres,
+            "command": command,
+            "include_bboxes": include_bboxes,
+            "include_waypoints": include_waypoints,
+        }
+        if isinstance(image_source, bytes):
+            req_payload["image_b64"] = base64.b64encode(image_source).decode("ascii")
+        else:
+            req_payload["image_path"] = str(image_source)
+
+        if _in_process_ready():
+            from .assist_worker import _run_request
+
+            draft = _run_request(self._cache, req_payload)
+        else:
+            resp = self._worker.call(req_payload)
+            draft = resp["result"]
+
+        # Fit 4 smooth C2 B-spline control handles automatically for editable trajectory drafts
+        wps = draft.get("waypoints") or []
+        if len(wps) >= 2:
+            draft["control_points"] = fit_bspline_handles(wps, num_handles=4)
+        else:
+            draft["control_points"] = []
 
         return draft

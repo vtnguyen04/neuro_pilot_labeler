@@ -38,6 +38,15 @@ interface InspectorPanelProps {
   onToggleAssistModel: (id: string) => void;
   assistConf: number;
   onChangeAssistConf: (v: number) => void;
+  assistIncludeBBoxes: boolean;
+  onToggleAssistBBoxes: () => void;
+  assistIncludeWaypoints: boolean;
+  onToggleAssistWaypoints: () => void;
+  assistReplace: boolean;
+  onToggleAssistReplace: () => void;
+  customAssistCkpt: string;
+  onChangeCustomAssistCkpt: (path: string) => void;
+  activeCommandName: string;
   isAssistRunning: boolean;
   onRunAssist: (withDepth: boolean) => void;
 }

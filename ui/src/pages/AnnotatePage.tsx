@@ -120,7 +120,13 @@ export const AnnotatePage: React.FC = () => {
 
   const [assistModels, setAssistModels] = useState<AssistModelInfo[]>([]);
   const [selectedAssist, setSelectedAssist] = useState<string[]>([]);
-  const [assistConf, setAssistConf] = useState(0.45);
+  const [assistConf, setAssistConf] = useState(0.35);
+  const [assistIncludeBBoxes, setAssistIncludeBBoxes] = useState(true);
+  const [assistIncludeWaypoints, setAssistIncludeWaypoints] = useState(true);
+  const [assistReplace, setAssistReplace] = useState(true);
+  const [customAssistCkpt, setCustomAssistCkpt] = useState<string>(
+    () => localStorage.getItem('neuropilot_custom_ckpt') || ''
+  );
   const [assistRunning, setAssistRunning] = useState(false);
   const [depthOverlay, setDepthOverlay] = useState<string | null>(null);
   const [depthOpacity, setDepthOpacity] = useState(0.45);
@@ -188,7 +194,11 @@ export const AnnotatePage: React.FC = () => {
         return firstDraw || 'select';
       });
       const readyIds = models.filter((m) => m.available && m.mode !== 'depth').map((m) => m.id);
-      setSelectedAssist(readyIds.slice(0, 2));
+      if (readyIds.includes('pilot_mhp_v2')) {
+        setSelectedAssist(['pilot_mhp_v2']);
+      } else {
+        setSelectedAssist(readyIds.slice(0, 2));
+      }
     } catch (err) {
       setProjectError(err instanceof Error ? err.message : 'Project not found.');
     }
@@ -494,22 +504,39 @@ export const AnnotatePage: React.FC = () => {
     }
   }, [selectedFilename, isDirty, handleSave, projectId, filters, loadFrameDirectly, toast]);
 
+  const handleChangeCustomAssistCkpt = useCallback((path: string) => {
+    setCustomAssistCkpt(path);
+    localStorage.setItem('neuropilot_custom_ckpt', path);
+  }, []);
+
   const handleRunAssist = useCallback(
     async (withDepth: boolean) => {
       const targetFile = selectedFilenameRef.current;
       if (!targetFile) return;
+      const customPath = !withDepth ? customAssistCkpt.trim() : '';
       const modelsToRun = withDepth
         ? ['scene3d']
-        : selectedAssist.filter((idVal) =>
-            assistModels.some((m) => m.id === idVal && m.available)
-          );
+        : customPath
+          ? ['custom']
+          : selectedAssist.filter((idVal) =>
+              assistModels.some((m) => m.id === idVal && m.available)
+            );
       if (modelsToRun.length === 0) {
-        toast('No ready AI assist models selected.', 'warning');
+        toast('Select a ready AI model or specify a custom .pt checkpoint path.', 'warning');
         return;
       }
       setAssistRunning(true);
       try {
-        const draft = await API.assist.predict(targetFile, modelsToRun, assistConf, withDepth);
+        const curAtStart = labelDataRef.current;
+        const draft = await API.assist.predict(targetFile, {
+          models: modelsToRun,
+          confThres: assistConf,
+          command: curAtStart.command,
+          includeBBoxes: withDepth ? false : assistIncludeBBoxes,
+          includeWaypoints: withDepth ? false : assistIncludeWaypoints,
+          includeDepthOverlay: withDepth,
+          checkpointPath: customPath || null,
+        });
         // Guard: ignore result if user navigated away mid-inference
         if (selectedFilenameRef.current !== targetFile) return;
         if (draft.depth_overlay) {
@@ -518,23 +545,46 @@ export const AnnotatePage: React.FC = () => {
         }
         if (!withDepth) {
           const cur = labelDataRef.current;
-          const nextWps = draft.waypoints.length > 0 ? draft.waypoints : cur.waypoints;
+          const ranSet = new Set(draft.ran_models || modelsToRun);
+          const bboxCapable =
+            ranSet.has('pilot_mhp_v2') || ranSet.has('custom') || ranSet.has('autospeed2');
+          const nextBBoxes =
+            assistIncludeBBoxes && (draft.bboxes.length > 0 || bboxCapable)
+              ? assistReplace
+                ? draft.bboxes
+                : [...cur.bboxes, ...draft.bboxes]
+              : cur.bboxes;
+          const nextPolylines =
+            draft.polylines.length > 0
+              ? assistReplace
+                ? draft.polylines
+                : [...cur.polylines, ...draft.polylines]
+              : cur.polylines;
+          const nextWps =
+            assistIncludeWaypoints && draft.waypoints.length > 0 ? draft.waypoints : cur.waypoints;
           const nextCtrls =
-            draft.waypoints.length >= 2
-              ? extractControlPoints(draft.waypoints, 4)
+            assistIncludeWaypoints && draft.waypoints.length >= 2
+              ? draft.control_points && draft.control_points.length >= 2
+                ? draft.control_points
+                : extractControlPoints(draft.waypoints, 4)
               : cur.control_points;
+
           handleUpdate({
-            bboxes: draft.bboxes.length > 0 ? [...cur.bboxes, ...draft.bboxes] : cur.bboxes,
-            polylines:
-              draft.polylines.length > 0 ? [...cur.polylines, ...draft.polylines] : cur.polylines,
+            bboxes: nextBBoxes,
+            polylines: nextPolylines,
             waypoints: nextWps,
             control_points: nextCtrls,
             scene_attributes: { ...cur.scene_attributes, ...draft.scene_attributes },
           });
-          toast(
-            `AI Assist added ${draft.bboxes.length} boxes, ${draft.polylines.length} lanes.`,
-            'success'
-          );
+
+          const parts: string[] = [];
+          if (assistIncludeBBoxes) parts.push(`${draft.bboxes.length} boxes`);
+          if (assistIncludeWaypoints && draft.waypoints.length > 0) {
+            parts.push(`${draft.waypoints.length} waypoints`);
+          }
+          if (draft.polylines.length > 0) parts.push(`${draft.polylines.length} lanes`);
+          const tag = customPath ? 'custom .pt' : (draft.ran_models || modelsToRun).join(', ');
+          toast(`AI Assist (${tag}): ${parts.join(', ') || 'completed'}`, 'success');
         } else {
           toast('Depth overlay generated.', 'success');
         }
@@ -544,7 +594,17 @@ export const AnnotatePage: React.FC = () => {
         setAssistRunning(false);
       }
     },
-    [selectedAssist, assistModels, assistConf, handleUpdate, toast]
+    [
+      selectedAssist,
+      assistModels,
+      assistConf,
+      assistIncludeBBoxes,
+      assistIncludeWaypoints,
+      assistReplace,
+      customAssistCkpt,
+      handleUpdate,
+      toast,
+    ]
   );
 
   const handleSpawnTemplate = useCallback(
@@ -942,6 +1002,15 @@ export const AnnotatePage: React.FC = () => {
           }
           assistConf={assistConf}
           onChangeAssistConf={setAssistConf}
+          assistIncludeBBoxes={assistIncludeBBoxes}
+          onToggleAssistBBoxes={() => setAssistIncludeBBoxes((v) => !v)}
+          assistIncludeWaypoints={assistIncludeWaypoints}
+          onToggleAssistWaypoints={() => setAssistIncludeWaypoints((v) => !v)}
+          assistReplace={assistReplace}
+          onToggleAssistReplace={() => setAssistReplace((v) => !v)}
+          customAssistCkpt={customAssistCkpt}
+          onChangeCustomAssistCkpt={handleChangeCustomAssistCkpt}
+          activeCommandName={project.commands[labelData.command] || `CMD_${labelData.command}`}
           isAssistRunning={assistRunning}
           onRunAssist={(withDepth) => handleRunAssist(withDepth)}
         />
