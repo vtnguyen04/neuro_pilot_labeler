@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, Lock, Scale, ShieldAlert, Sparkles } from 'lucide-react';
+import { Activity, AlertTriangle, Lock, Radar, Scale, ShieldAlert, Sparkles } from 'lucide-react';
 import React from 'react';
 import { FlywheelMode, FlywheelOverview } from '../../types';
 
@@ -33,6 +33,13 @@ export const FLYWHEEL_QUEUE_TABS: FlywheelTabMeta[] = [
     poolLabel: `High Uncertainty (≥ ${FLYWHEEL_THRESHOLDS.UNCERTAINTY.toFixed(2)})`,
     desc: 'Active Learning: MHP entropy, low-conf dets & jitter',
     icon: Activity,
+  },
+  {
+    id: 'similar',
+    label: 'Similar Scenes',
+    poolLabel: '',
+    desc: 'Auto-grouped visually identical scenes ranked by GT label inconsistency',
+    icon: Radar,
   },
   {
     id: 'correction',
@@ -72,7 +79,16 @@ export const STUDIO_SORT_OPTIONS: { value: FlywheelSort; label: string }[] = [
   { value: 'correction', label: 'Highest Weight / Edits ↓' },
 ];
 
-const MODE_SET = new Set<string>(['error', 'uncertainty', 'priority', 'correction', 'dagger', 'gold_val', 'pseudo']);
+const MODE_SET = new Set<string>([
+  'error',
+  'uncertainty',
+  'similar',
+  'priority',
+  'correction',
+  'dagger',
+  'gold_val',
+  'pseudo',
+]);
 const POOL_SET = new Set<string>(['error', 'uncertainty', 'correction', 'dagger', 'gold_val', 'pseudo']);
 const SORT_SET = new Set<string>(['error', 'uncertainty', 'priority', 'correction']);
 
@@ -109,6 +125,7 @@ export function getOverviewTabCount(
   if (!overview) return 0;
   if (idKey === 'error') return overview.suspected_errors;
   if (idKey === 'uncertainty') return overview.high_uncertainty;
+  if (idKey === 'similar') return overview.embedded_samples;
   if (idKey === 'correction') return overview.corrected_count;
   if (idKey === 'dagger') return overview.dagger_count;
   if (idKey === 'gold_val') return overview.gold_val_count;
@@ -121,7 +138,8 @@ export function buildSimilarSliceStudioUrl(
   seedFilename: string,
   topK: number,
   minSim: number,
-  filename?: string
+  filename?: string,
+  returnMode?: string
 ): string {
   const q = new URLSearchParams();
   q.set('status', 'all');
@@ -130,5 +148,6 @@ export function buildSimilarSliceStudioUrl(
   q.set('top_k', String(topK));
   if (minSim > 0) q.set('min_sim', minSim.toFixed(2));
   if (filename) q.set('file', filename);
+  if (returnMode) q.set('return_mode', returnMode);
   return `/annotate/${projectId}?${q.toString()}`;
 }

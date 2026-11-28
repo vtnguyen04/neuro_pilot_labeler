@@ -166,6 +166,7 @@ export interface AssistDraft {
 export type FlywheelMode =
   | 'error'
   | 'uncertainty'
+  | 'similar'
   | 'priority'
   | 'correction'
   | 'dagger'
@@ -245,6 +246,35 @@ export interface SimilarSearchResponse {
   seed?: SimilarMatch;
   total_indexed: number;
   matches: SimilarMatch[];
+}
+
+export interface ClusterPreviewItem {
+  filename: string;
+  similarity: number;
+  is_labeled: boolean;
+  data?: string | Partial<LabelState> | null;
+}
+
+export interface SimilarCluster {
+  cluster_id: number;
+  seed_filename: string;
+  size: number;
+  labeled_count: number;
+  avg_similarity: number;
+  inconsistency_score: number;
+  flags: string[];
+  filenames: string[];
+  preview_items: ClusterPreviewItem[];
+}
+
+export interface SimilarClustersResponse {
+  project_id: number;
+  total_embedded: number;
+  total_clusters: number;
+  clustered_frames: number;
+  inconsistent_clusters: number;
+  sim_threshold: number;
+  clusters: SimilarCluster[];
 }
 
 export interface Stats {

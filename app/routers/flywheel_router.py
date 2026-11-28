@@ -9,10 +9,12 @@ from pydantic import BaseModel, Field
 
 from ..core.config import Config
 from ..repositories.flywheel_repository import FlywheelRepository
+from ..repositories.project_repository import ProjectRepository
 from ..repositories.sample_repository import SampleRepository
 from ..services.assist_service import AssistService
+from ..services.flywheel_clusters import build_project_clusters
 from ..services.flywheel_service import FlywheelService
-from .label_router import get_sample_repo, get_storage_provider
+from .label_router import get_project_repo, get_sample_repo, get_storage_provider
 
 router = APIRouter(prefix="/api/v1/flywheel", tags=["flywheel"])
 _shared_assist = AssistService()
@@ -108,6 +110,29 @@ def list_flywheel_queue(
     fw_repo: FlywheelRepository = Depends(get_flywheel_repo),
 ):
     return fw_repo.list_ranked_queue(project_id, mode=mode, limit=limit, offset=offset)
+
+
+@router.get("/{project_id}/clusters")
+def list_visual_similarity_clusters(
+    project_id: int,
+    sim_threshold: float = Query(default=0.85, ge=0.5, le=0.99),
+    min_cluster_size: int = Query(default=3, ge=2, le=100),
+    sort_by: str = Query(default="inconsistency"),
+    limit: int = Query(default=40, ge=1, le=200),
+    fw_repo: FlywheelRepository = Depends(get_flywheel_repo),
+    sample_repo: SampleRepository = Depends(get_sample_repo),
+    project_repo: ProjectRepository = Depends(get_project_repo),
+):
+    return build_project_clusters(
+        fw_repo,
+        sample_repo,
+        project_repo,
+        project_id=project_id,
+        sim_threshold=sim_threshold,
+        min_cluster_size=min_cluster_size,
+        sort_by=sort_by,
+        limit=limit,
+    )
 
 
 @router.get("/{project_id}/similar/{filename}")

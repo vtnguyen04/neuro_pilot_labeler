@@ -83,15 +83,18 @@ export const AnnotatePage: React.FC = () => {
   const initialFile = initialFileRef.current;
   const cameFromFlywheel = searchParams.get('from') === 'flywheel';
   const backPoolParam = searchParams.get('pool');
+  const returnModeParam = searchParams.get('return_mode');
   const similarSeed = searchParams.get('similar');
   const similarTopK = Math.max(1, Math.min(200, parseInt(searchParams.get('top_k') || '50', 10) || 50));
   const similarMinSim = Math.max(0, Math.min(1, parseFloat(searchParams.get('min_sim') || '0') || 0));
   const backPath = cameFromFlywheel
-    ? similarSeed
-      ? `/flywheel/${projectId}?similar=${encodeURIComponent(similarSeed)}&top_k=${similarTopK}${
-          similarMinSim > 0 ? `&min_sim=${similarMinSim.toFixed(2)}` : ''
-        }`
-      : `/flywheel/${projectId}${backPoolParam ? `?mode=${encodeURIComponent(backPoolParam)}` : ''}`
+    ? returnModeParam
+      ? `/flywheel/${projectId}?mode=${encodeURIComponent(returnModeParam)}`
+      : similarSeed
+        ? `/flywheel/${projectId}?similar=${encodeURIComponent(similarSeed)}&top_k=${similarTopK}${
+            similarMinSim > 0 ? `&min_sim=${similarMinSim.toFixed(2)}` : ''
+          }`
+        : `/flywheel/${projectId}${backPoolParam ? `?mode=${encodeURIComponent(backPoolParam)}` : ''}`
     : `/dataset/${projectId}`;
 
   const [project, setProject] = useState<Project | null>(null);

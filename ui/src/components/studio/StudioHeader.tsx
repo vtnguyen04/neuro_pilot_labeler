@@ -335,7 +335,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     className="studio-input w-full py-1.5 text-[13px]"
                   >
                     <option value="">All Frames (No Pool Filter)</option>
-                    {FLYWHEEL_QUEUE_TABS.map((t) => (
+                    {FLYWHEEL_QUEUE_TABS.filter((t) => Boolean(t.poolLabel)).map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.poolLabel}
                       </option>

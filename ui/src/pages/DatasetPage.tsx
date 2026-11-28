@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Eraser,
   MoreHorizontal,
+  Radar,
   Search,
   Trash2,
   Upload,
@@ -671,13 +672,29 @@ export const DatasetPage: React.FC = () => {
                       </div>
                     )}
                   </div>
-                  <div className="px-2.5 py-1.5 bg-[#101114] border-t border-white/[0.07] shrink-0">
+                  <div className="px-2.5 py-1.5 bg-[#101114] border-t border-white/[0.07] shrink-0 flex items-center justify-between gap-1.5">
                     <p
                       className="text-[13px] font-mono text-zinc-300 truncate"
                       title={s.filename}
                     >
                       {s.filename}
                     </p>
+                    {!bulkMode && (
+                      <button
+                        type="button"
+                        title="Find visually similar frames to audit label consistency"
+                        aria-label={`Find similar frames for ${s.filename}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(
+                            `/flywheel/${projectId}?similar=${encodeURIComponent(s.filename)}&top_k=50`
+                          );
+                        }}
+                        className="p-1 rounded text-zinc-500 hover:text-blue-300 hover:bg-blue-500/15 shrink-0 transition-colors"
+                      >
+                        <Radar className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

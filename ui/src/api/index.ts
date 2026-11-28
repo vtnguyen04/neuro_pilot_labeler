@@ -12,6 +12,7 @@ import {
   ProjectMode,
   ProjectPreset,
   Sample,
+  SimilarClustersResponse,
   SimilarSearchResponse,
   Stats,
   Version,
@@ -333,6 +334,27 @@ export const API = {
       if (checkpointPath?.trim()) q.set('checkpoint_path', checkpointPath.trim());
       return fetchJSON<SimilarSearchResponse>(
         `/flywheel/${projectId}/similar/${encodeURIComponent(filename)}?${q.toString()}`,
+        { signal }
+      );
+    },
+    clusters: (
+      projectId: number,
+      opts?: {
+        sim_threshold?: number;
+        min_cluster_size?: number;
+        sort_by?: 'inconsistency' | 'size';
+        limit?: number;
+      },
+      signal?: AbortSignal
+    ) => {
+      const q = new URLSearchParams({
+        sim_threshold: String(opts?.sim_threshold ?? 0.85),
+        min_cluster_size: String(opts?.min_cluster_size ?? 3),
+        sort_by: opts?.sort_by ?? 'inconsistency',
+        limit: String(opts?.limit ?? 40),
+      });
+      return fetchJSON<SimilarClustersResponse>(
+        `/flywheel/${projectId}/clusters?${q.toString()}`,
         { signal }
       );
     },

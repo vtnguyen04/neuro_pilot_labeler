@@ -233,3 +233,99 @@ def test_flywheel_gold_val_lock_weighted_export_and_pseudo_label(tmp_path: Path,
     assert ov.json()["gold_val_count"] == 3
     assert ov.json()["dagger_count"] == 1
     assert ov.json()["pseudo_count"] == 1
+
+
+def test_visual_clusters_detect_inconsistent_labels(tmp_path: Path, monkeypatch):
+    from app.services.flywheel_clusters import build_project_clusters
+
+    db_path = str(tmp_path / "cluster.db")
+    monkeypatch.setattr(Config, "DB_PATH", db_path)
+    p_repo = ProjectRepository(db_path)
+    s_repo = SampleRepository(db_path)
+    fw_repo = FlywheelRepository(db_path)
+    pid = ProjectService(p_repo, s_repo).create_project("ClusterProj", classes=["Stop", "Crosswalk"])
+
+    # Cluster A (4 identical scene frames): INCONSISTENT (2 have Crosswalk box, 2 don't; drifting paths)
+    v_a = np.zeros(256, dtype=np.float32)
+    v_a[0] = 1.0
+    # Cluster B (3 identical scene frames): CONSISTENT (all identical labels)
+    v_b = np.zeros(256, dtype=np.float32)
+    v_b[1] = 1.0
+
+    fw_rows = []
+    for i in range(4):
+        fn = f"a_{i}.jpg"
+        has_cw = i < 2
+        s_repo.add_sample(
+            Sample(
+                filename=fn,
+                image_path=str(tmp_path / fn),
+                project_id=pid,
+                is_labeled=True,
+                label_data=LabelData(
+                    command=0,
+                    bboxes=[BBox(cx=0.5, cy=0.5, w=0.2, h=0.2, category=1)] if has_cw else [],
+                    waypoints=[Waypoint(x=0.5, y=0.9), Waypoint(x=0.35 if has_cw else 0.65, y=0.4)],
+                ),
+            )
+        )
+        fw_rows.append(
+            {
+                "image_name": fn,
+                "project_id": pid,
+                "model_tag": "mock.pt",
+                "error_score": 0.6,
+                "uncertainty_score": 0.4,
+                "priority_score": 0.6,
+                "error_flags": "[]",
+                "pred_summary": "{}",
+                "embedding": pack_embedding(v_a + 0.01 * i),
+            }
+        )
+
+    for i in range(3):
+        fn = f"b_{i}.jpg"
+        s_repo.add_sample(
+            Sample(
+                filename=fn,
+                image_path=str(tmp_path / fn),
+                project_id=pid,
+                is_labeled=True,
+                label_data=LabelData(
+                    command=0,
+                    bboxes=[BBox(cx=0.5, cy=0.5, w=0.2, h=0.2, category=0)],
+                    waypoints=[Waypoint(x=0.5, y=0.9), Waypoint(x=0.5, y=0.4)],
+                ),
+            )
+        )
+        fw_rows.append(
+            {
+                "image_name": fn,
+                "project_id": pid,
+                "model_tag": "mock.pt",
+                "error_score": 0.1,
+                "uncertainty_score": 0.1,
+                "priority_score": 0.1,
+                "error_flags": "[]",
+                "pred_summary": "{}",
+                "embedding": pack_embedding(v_b + 0.01 * i),
+            }
+        )
+
+    fw_repo.upsert_scan_batch(fw_rows)
+    res = build_project_clusters(fw_repo, s_repo, p_repo, pid, sim_threshold=0.85, min_cluster_size=3)
+    assert res["total_clusters"] == 2
+    assert res["clustered_frames"] == 7
+    top = res["clusters"][0]
+    bottom = res["clusters"][1]
+    assert top["size"] == 4
+    assert top["inconsistency_score"] > bottom["inconsistency_score"]
+    assert any("Crosswalk" in f for f in top["flags"])
+    assert any("traj_var" in f for f in top["flags"])
+    assert bottom["inconsistency_score"] == 0.0
+    assert top["preview_items"][0]["data"] is not None
+
+    client = TestClient(app)
+    resp = client.get(f"/api/v1/flywheel/{pid}/clusters?sim_threshold=0.85&min_cluster_size=3")
+    assert resp.status_code == 200
+    assert resp.json()["total_clusters"] == 2
