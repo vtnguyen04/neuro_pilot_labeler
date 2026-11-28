@@ -160,7 +160,13 @@ class SampleRepository(BaseRepository, ISampleRepository):
                 .replace("is_labeled", "samples.is_labeled")
                 for c in clauses
             ]
-            if pool == "dagger":
+            if pool == "error":
+                clauses.append("samples.is_labeled = 1 AND f.error_score >= 0.35")
+            elif pool == "uncertainty":
+                clauses.append("f.uncertainty_score >= 0.45")
+            elif pool == "correction":
+                clauses.append("f.correction_delta >= 0.05")
+            elif pool == "dagger":
                 clauses.append("f.is_dagger = 1")
             elif pool == "gold_val":
                 clauses.append("f.is_gold_val = 1")
@@ -240,18 +246,11 @@ class SampleRepository(BaseRepository, ISampleRepository):
             conn.commit()
 
     def find_matching_filenames(
-        self,
-        is_labeled: bool | None = None,
-        split: str | None = None,
-        project_id: int | None = None,
-        class_id: int | None = None,
-        command: int | None = None,
-        has_control_points: bool | None = None,
-        has_lanes: bool | None = None,
-        has_polygons: bool | None = None,
-        weather: str | None = None,
-        time_of_day: str | None = None,
-        search: str | None = None,
+        self, is_labeled: bool | None = None, split: str | None = None,
+        project_id: int | None = None, class_id: int | None = None, command: int | None = None,
+        has_control_points: bool | None = None, has_lanes: bool | None = None,
+        has_polygons: bool | None = None, weather: str | None = None,
+        time_of_day: str | None = None, search: str | None = None,
     ) -> list[str]:
         clauses, params = self._build_filter_clause(
             is_labeled, split, project_id, class_id, command,
@@ -265,18 +264,11 @@ class SampleRepository(BaseRepository, ISampleRepository):
             return [r["image_name"] for r in rows]
 
     def delete_samples(
-        self,
-        is_labeled: bool | None = None,
-        split: str | None = None,
-        project_id: int | None = None,
-        class_id: int | None = None,
-        command: int | None = None,
-        has_control_points: bool | None = None,
-        has_lanes: bool | None = None,
-        has_polygons: bool | None = None,
-        weather: str | None = None,
-        time_of_day: str | None = None,
-        search: str | None = None,
+        self, is_labeled: bool | None = None, split: str | None = None,
+        project_id: int | None = None, class_id: int | None = None, command: int | None = None,
+        has_control_points: bool | None = None, has_lanes: bool | None = None,
+        has_polygons: bool | None = None, weather: str | None = None,
+        time_of_day: str | None = None, search: str | None = None,
     ) -> list[str]:
         clauses, params = self._build_filter_clause(
             is_labeled, split, project_id, class_id, command,

@@ -24,7 +24,7 @@ export interface StudioFilters {
   command: number | null;
   hasTrajectory: boolean | null;
   sortBy: 'name' | 'error' | 'uncertainty' | 'priority' | 'correction';
-  pool: '' | 'dagger' | 'gold_val' | 'pseudo';
+  pool: '' | 'error' | 'uncertainty' | 'correction' | 'dagger' | 'gold_val' | 'pseudo';
 }
 
 interface StudioHeaderProps {
@@ -47,6 +47,7 @@ interface StudioHeaderProps {
   canRedo: boolean;
   canPropagate: boolean;
   isAssistRunning: boolean;
+  backLabel?: string;
   onBack: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -81,6 +82,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   canRedo,
   canPropagate,
   isAssistRunning,
+  backLabel = 'Back to dataset',
   onBack,
   onPrev,
   onNext,
@@ -130,8 +132,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           type="button"
           onClick={onBack}
           className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors shrink-0"
-          aria-label="Back to dataset"
-          title="Back to dataset"
+          aria-label={backLabel}
+          title={backLabel}
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
@@ -326,7 +328,10 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     }}
                     className="studio-input w-full py-1.5 text-[13px]"
                   >
-                    <option value="">All Pools</option>
+                    <option value="">All Frames (No Pool Filter)</option>
+                    <option value="error">Suspected Label Errors (≥ 0.35)</option>
+                    <option value="uncertainty">High Uncertainty (≥ 0.45)</option>
+                    <option value="correction">Correction Weighted Edits</option>
                     <option value="dagger">DAgger Recovery</option>
                     <option value="gold_val">Frozen Gold Val</option>
                     <option value="pseudo">Teacher Pseudo-Labels</option>

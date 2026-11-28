@@ -1,4 +1,4 @@
-import { Route, Search, Trash2 } from 'lucide-react';
+import { AlertTriangle, Route, Search, Trash2 } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import {
   getClassColor,
@@ -6,7 +6,7 @@ import {
   getPolygonColor,
   LANE_STYLES,
 } from '../../theme/tokens';
-import { CanvasSelection, LabelState, Project, ToolMode } from '../../types';
+import { CanvasSelection, FlywheelItem, LabelState, Project, ToolMode } from '../../types';
 import { NumericInput } from '../ui/NumericInput';
 
 interface InspectorLayersTabProps {
@@ -25,6 +25,7 @@ interface InspectorLayersTabProps {
   onChangeLaneStyle: (s: string) => void;
   activePolygonIdx: number;
   onChangePolygonIdx: (idx: number) => void;
+  frameFlywheel?: FlywheelItem | null;
 }
 
 export const InspectorLayersTab: React.FC<InspectorLayersTabProps> = ({
@@ -43,6 +44,7 @@ export const InspectorLayersTab: React.FC<InspectorLayersTabProps> = ({
   onChangeLaneStyle,
   activePolygonIdx,
   onChangePolygonIdx,
+  frameFlywheel,
 }) => {
   const [classSearch, setClassSearch] = useState('');
 
@@ -100,6 +102,36 @@ export const InspectorLayersTab: React.FC<InspectorLayersTabProps> = ({
 
   return (
     <>
+      {frameFlywheel &&
+        (frameFlywheel.error_score >= 0.35 ||
+          frameFlywheel.uncertainty_score >= 0.45 ||
+          frameFlywheel.error_flags.length > 0) && (
+          <section className="p-2.5 rounded-lg bg-[#101114] border border-rose-500/35 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[13px]">
+              <span className="flex items-center gap-1.5 font-medium text-rose-300">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Audit Alert
+              </span>
+              <span className="font-mono num text-zinc-300">
+                Err {frameFlywheel.error_score.toFixed(2)} · Unc{' '}
+                {frameFlywheel.uncertainty_score.toFixed(2)}
+              </span>
+            </div>
+            {frameFlywheel.error_flags.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {frameFlywheel.error_flags.slice(0, 3).map((flag) => (
+                  <span
+                    key={flag}
+                    className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono text-[13px] text-zinc-300"
+                  >
+                    {flag}
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
       {mode === 'lane' && (
         <section className="space-y-2.5">
           <h3 className="text-[13px] font-semibold text-zinc-400 uppercase tracking-wider">

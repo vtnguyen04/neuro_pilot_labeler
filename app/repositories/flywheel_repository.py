@@ -151,23 +151,26 @@ class FlywheelRepository(BaseRepository):
                 """
                 SELECT
                     COUNT(*) AS scanned,
-                    COALESCE(SUM(CASE WHEN embedding IS NOT NULL THEN 1 ELSE 0 END), 0) AS embedded,
-                    COALESCE(SUM(CASE WHEN error_score >= 0.35 THEN 1 ELSE 0 END), 0) AS suspected_errors,
-                    COALESCE(SUM(CASE WHEN uncertainty_score >= 0.45 THEN 1 ELSE 0 END), 0) AS high_uncertainty,
-                    COALESCE(SUM(CASE WHEN correction_delta >= 0.05 THEN 1 ELSE 0 END), 0) AS corrected_count,
-                    COALESCE(SUM(CASE WHEN is_dagger = 1 THEN 1 ELSE 0 END), 0) AS dagger_count,
-                    COALESCE(SUM(CASE WHEN is_gold_val = 1 THEN 1 ELSE 0 END), 0) AS gold_val_count,
-                    COALESCE(SUM(CASE WHEN is_pseudo = 1 THEN 1 ELSE 0 END), 0) AS pseudo_count,
-                    COALESCE(AVG(error_score), 0.0) AS mean_error,
-                    COALESCE(AVG(uncertainty_score), 0.0) AS mean_uncertainty,
-                    COALESCE(AVG(sample_weight), 1.0) AS mean_weight,
-                    MAX(model_tag) AS model_tag,
-                    MAX(scanned_at) AS last_scanned_at
-                FROM sample_flywheel
-                WHERE project_id = ?
-                  AND image_name IN (SELECT image_name FROM samples WHERE project_id = ?)
+                    COALESCE(SUM(CASE WHEN f.embedding IS NOT NULL THEN 1 ELSE 0 END), 0) AS embedded,
+                    COALESCE(
+                        SUM(CASE WHEN s.is_labeled = 1 AND f.error_score >= 0.35 THEN 1 ELSE 0 END),
+                        0
+                    ) AS suspected_errors,
+                    COALESCE(SUM(CASE WHEN f.uncertainty_score >= 0.45 THEN 1 ELSE 0 END), 0) AS high_uncertainty,
+                    COALESCE(SUM(CASE WHEN f.correction_delta >= 0.05 THEN 1 ELSE 0 END), 0) AS corrected_count,
+                    COALESCE(SUM(CASE WHEN f.is_dagger = 1 THEN 1 ELSE 0 END), 0) AS dagger_count,
+                    COALESCE(SUM(CASE WHEN f.is_gold_val = 1 THEN 1 ELSE 0 END), 0) AS gold_val_count,
+                    COALESCE(SUM(CASE WHEN f.is_pseudo = 1 THEN 1 ELSE 0 END), 0) AS pseudo_count,
+                    COALESCE(AVG(f.error_score), 0.0) AS mean_error,
+                    COALESCE(AVG(f.uncertainty_score), 0.0) AS mean_uncertainty,
+                    COALESCE(AVG(f.sample_weight), 1.0) AS mean_weight,
+                    MAX(f.model_tag) AS model_tag,
+                    MAX(f.scanned_at) AS last_scanned_at
+                FROM sample_flywheel f
+                JOIN samples s ON s.image_name = f.image_name AND s.project_id = f.project_id
+                WHERE f.project_id = ?
                 """,
-                (project_id, project_id),
+                (project_id,),
             ).fetchone()
             return {
                 "project_id": project_id,
@@ -199,16 +202,16 @@ class FlywheelRepository(BaseRepository):
         where_extra = ""
         order_col = "COALESCE(f.error_score, 0.0) DESC, s.image_name ASC"
         if mode == "error":
-            where_extra = "AND s.is_labeled = 1 AND f.image_name IS NOT NULL"
+            where_extra = "AND s.is_labeled = 1 AND f.error_score >= 0.35"
             order_col = "f.error_score DESC, s.image_name ASC"
         elif mode == "uncertainty":
-            where_extra = "AND f.image_name IS NOT NULL"
+            where_extra = "AND f.uncertainty_score >= 0.45"
             order_col = "f.uncertainty_score DESC, s.image_name ASC"
         elif mode == "priority":
             where_extra = "AND f.image_name IS NOT NULL"
             order_col = "f.priority_score DESC, s.image_name ASC"
         elif mode == "correction":
-            where_extra = "AND f.correction_delta > 0"
+            where_extra = "AND f.correction_delta >= 0.05"
             order_col = "f.sample_weight DESC, f.correction_delta DESC"
         elif mode == "dagger":
             where_extra = "AND f.is_dagger = 1"

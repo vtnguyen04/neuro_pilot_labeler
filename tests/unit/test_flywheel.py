@@ -167,9 +167,43 @@ def test_flywheel_gold_val_lock_weighted_export_and_pseudo_label(tmp_path: Path,
     assert "f_000.jpg" not in gold_set
     assert "f_010.jpg" not in gold_set
 
-    # Verify queue sorting & pool filter in SampleRepository
+    # Verify queue sorting & pool filter in SampleRepository (including error & uncertainty pools!)
     dagger_rows = s_repo.get_sample_summaries(project_id=pid, pool="dagger")
     assert [r["filename"] for r in dagger_rows] == ["f_000.jpg"]
+
+    fw_repo.upsert_scan_batch(
+        [
+            {
+                "image_name": "f_001.jpg",
+                "project_id": pid,
+                "model_tag": "mock_v2.pt",
+                "error_score": 0.88,
+                "uncertainty_score": 0.20,
+                "priority_score": 0.88,
+                "error_flags": '["traj_drift:0.060"]',
+                "pred_summary": "{}",
+                "embedding": None,
+            },
+            {
+                "image_name": "f_002.jpg",
+                "project_id": pid,
+                "model_tag": "mock_v2.pt",
+                "error_score": 0.10,
+                "uncertainty_score": 0.72,
+                "priority_score": 0.72,
+                "error_flags": '["mhp_entropy:0.78"]',
+                "pred_summary": "{}",
+                "embedding": None,
+            },
+        ]
+    )
+    err_pool = s_repo.get_sample_summaries(project_id=pid, pool="error", sort_by="error")
+    assert [r["filename"] for r in err_pool] == ["f_001.jpg"]
+    unc_pool = s_repo.get_sample_summaries(project_id=pid, pool="uncertainty", sort_by="uncertainty")
+    assert {r["filename"] for r in unc_pool} == {"f_002.jpg", "f_011.jpg"}
+    overview = fw_repo.get_project_overview(pid)
+    assert len(err_pool) == overview["suspected_errors"]
+    assert len(unc_pool) == overview["high_uncertainty"]
 
     # Export version -> verify 100% Gold Val pinned in val/ (0 in train/) + sample_weights.json written!
     pub = VersionService(v_repo, s_repo, p_repo, _LocalStorage()).publish_version(

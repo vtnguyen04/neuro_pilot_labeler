@@ -83,7 +83,21 @@ export const DataEnginePage: React.FC = () => {
   const { toast } = useToast();
 
   const [overview, setOverview] = useState<FlywheelOverview | null>(null);
-  const [mode, setMode] = useState<FlywheelMode>('error');
+  const [mode, setMode] = useState<FlywheelMode>(() => {
+    const m = searchParams.get('mode');
+    if (
+      m === 'error' ||
+      m === 'uncertainty' ||
+      m === 'priority' ||
+      m === 'correction' ||
+      m === 'dagger' ||
+      m === 'gold_val' ||
+      m === 'pseudo'
+    ) {
+      return m;
+    }
+    return 'error';
+  });
   const [items, setItems] = useState<FlywheelItem[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(false);
 
@@ -272,10 +286,10 @@ export const DataEnginePage: React.FC = () => {
   const buildStudioUrl = (filename?: string) => {
     const q = new URLSearchParams();
     q.set('status', 'all');
+    q.set('from', 'flywheel');
     if (filename) q.set('file', filename);
-    if (mode === 'dagger' || mode === 'gold_val' || mode === 'pseudo') {
-      q.set('pool', mode);
-    } else {
+    q.set('pool', mode);
+    if (mode === 'error' || mode === 'uncertainty' || mode === 'priority' || mode === 'correction') {
       q.set('sort_by', mode);
     }
     return `/annotate/${projectId}?${q.toString()}`;
@@ -534,7 +548,11 @@ export const DataEnginePage: React.FC = () => {
                 {similarResult.matches.map((m) => (
                   <div
                     key={m.filename}
-                    onClick={() => navigate(`/annotate/${projectId}?status=all&file=${encodeURIComponent(m.filename)}`)}
+                    onClick={() =>
+                      navigate(
+                        `/annotate/${projectId}?status=all&from=flywheel&file=${encodeURIComponent(m.filename)}`
+                      )
+                    }
                     className="rounded-lg overflow-hidden bg-[#101114] border border-white/[0.09] hover:border-blue-500/60 cursor-pointer transition-colors"
                   >
                     <div className="relative aspect-[4/3] bg-[#0a0b0d]">

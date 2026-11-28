@@ -77,6 +77,11 @@ export const AnnotatePage: React.FC = () => {
   const projectId = id ? parseInt(id, 10) : NaN;
   const initialFileRef = useRef<string | null>(searchParams.get('file'));
   const initialFile = initialFileRef.current;
+  const cameFromFlywheel = searchParams.get('from') === 'flywheel';
+  const backPoolParam = searchParams.get('pool');
+  const backPath = cameFromFlywheel
+    ? `/flywheel/${projectId}${backPoolParam ? `?mode=${encodeURIComponent(backPoolParam)}` : ''}`
+    : `/dataset/${projectId}`;
 
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -101,7 +106,14 @@ export const AnnotatePage: React.FC = () => {
         ? sb
         : 'name';
     const pool: StudioFilters['pool'] =
-      pl === 'dagger' || pl === 'gold_val' || pl === 'pseudo' ? pl : '';
+      pl === 'error' ||
+      pl === 'uncertainty' ||
+      pl === 'correction' ||
+      pl === 'dagger' ||
+      pl === 'gold_val' ||
+      pl === 'pseudo'
+        ? pl
+        : '';
     return {
       status:
         st === 'labeled' || st === 'unlabeled' || st === 'all'
@@ -602,8 +614,8 @@ export const AnnotatePage: React.FC = () => {
         return;
       }
     }
-    navigate(`/dataset/${projectId}`);
-  }, [isDirty, autoSave, handleSave, navigate, projectId]);
+    navigate(backPath);
+  }, [isDirty, autoSave, handleSave, navigate, backPath]);
 
   const handlePropagatePrev = useCallback(async () => {
     if (!selectedFilename || currentIndex <= 0) return;
@@ -1078,6 +1090,7 @@ export const AnnotatePage: React.FC = () => {
         canRedo={future.length > 0}
         canPropagate={currentIndex > 0}
         isAssistRunning={assistRunning}
+        backLabel={cameFromFlywheel ? 'Back to Data Engine' : 'Back to dataset'}
         onBack={handleBack}
         onPrev={() => goStep(-1)}
         onNext={() => goStep(1)}
@@ -1308,7 +1321,7 @@ export const AnnotatePage: React.FC = () => {
           if (st?.kind === 'unsaved_switch') {
             loadFrameDirectly(st.targetFilename);
           } else if (st?.kind === 'unsaved_back') {
-            navigate(`/dataset/${projectId}`);
+            navigate(backPath);
           }
         }}
         onConfirm={async () => {
@@ -1319,7 +1332,7 @@ export const AnnotatePage: React.FC = () => {
           if (st?.kind === 'unsaved_switch') {
             loadFrameDirectly(st.targetFilename);
           } else if (st?.kind === 'unsaved_back') {
-            navigate(`/dataset/${projectId}`);
+            navigate(backPath);
           }
         }}
       />
