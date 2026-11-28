@@ -1,66 +1,81 @@
-@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Rajdhani:wght@400;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --neon-green: #00ff41;
-  --neon-red: #ff003c;
-  --neon-cyan: #00f3ff;
-  --neon-yellow: #ffcc00;
+  --bg-canvas: #0b0d12;
+  --bg-panel: #11151d;
+  --bg-elevated: #171c27;
+  --bg-hover: #1e2533;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --accent-primary: #3b82f6;
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b;
+  --accent-rose: #ef4444;
 }
 
 @layer base {
   body {
-    @apply bg-[#050505] text-[#e0e0e0] font-['Rajdhani'] overflow-hidden h-screen;
-    background-image:
-      linear-gradient(rgba(0, 243, 255, 0.02) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(0, 243, 255, 0.02) 1px, transparent 1px);
-    background-size: 40px 40px;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    -webkit-font-smoothing: antialiased;
   }
 
-  h1, h2, h3, h4, .font-cyber {
-    @apply font-['Orbitron'] tracking-[2px] uppercase;
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
   }
 }
 
 @layer components {
-  .cyber-panel {
-    @apply bg-[#0d0d15] border-border/50 shadow-[0_0_20px_rgba(0,243,255,0.05)];
+  .studio-panel {
+    background-color: var(--bg-panel);
+    border-color: var(--border-subtle);
   }
 
-  .cyber-button {
-    @apply border border-accent text-accent uppercase font-cyber text-[10px] transition-all duration-200 py-2 px-4 hover:bg-accent/10 hover:shadow-[0_0_10px_rgba(0,243,255,0.4)];
+  .studio-card {
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: 0.75rem;
   }
 
-  .cyber-button-active {
-    @apply bg-accent text-black font-bold shadow-[0_0_15px_rgba(0,243,255,1)];
+  .studio-input {
+    background-color: var(--bg-canvas);
+    border: 1px solid var(--border-strong);
+    border-radius: 0.5rem;
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    padding: 0.5rem 0.75rem;
+    outline: none;
+    transition: border-color 150ms ease;
   }
 
-  .cyber-button-danger {
-    @apply border-neon-red text-neon-red hover:bg-neon-red/10 hover:shadow-[0_0_10px_rgba(255,0,60,0.4)];
+  .studio-input:focus {
+    border-color: var(--accent-primary);
   }
 
-  .cyber-button-success {
-    @apply border-neon-green text-neon-green hover:bg-neon-green/10 hover:shadow-[0_0_10px_rgba(0,255,65,0.4)];
+  .studio-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
   }
 
-  .cyber-input {
-    @apply bg-black border border-border text-white font-['Rajdhani'] focus:outline-none focus:border-accent transition-colors;
+  .studio-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
   }
 
-  .cyber-select {
-    @apply bg-black border border-border text-white font-['Rajdhani'] focus:outline-none focus:border-accent transition-colors;
+  .studio-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.25);
+    border-radius: 9999px;
   }
 
-  .cyber-scrollbar::-webkit-scrollbar {
-    @apply w-1.5;
-  }
-  .cyber-scrollbar::-webkit-scrollbar-track {
-    @apply bg-black;
-  }
-  .cyber-scrollbar::-webkit-scrollbar-thumb {
-    @apply bg-[#333] rounded-sm hover:bg-accent;
+  .studio-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.45);
   }
 }

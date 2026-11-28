@@ -1,235 +1,421 @@
-import { Folder, Plus, Search, Trash2 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import { Check, Folder, GitMerge, Layers, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API } from '../api';
 import { MainLayout } from '../components/layout/MainLayout';
-import { Project } from '../types';
-
-function cn(...classes: (string | boolean | undefined)[]) {
-  return classes.filter(Boolean).join(' ');
-}
+import { Project, ProjectPreset } from '../types';
 
 export const ProjectsPage: React.FC = () => {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
-  const [selectedProjectIds, setSelectedProjectIds] = useState<Set<number>>(new Set());
+  const [presets, setPresets] = useState<ProjectPreset[]>([]);
+  const [search, setSearch] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [selectedPreset, setSelectedPreset] = useState('full_autonomous');
+  const [creating, setCreating] = useState(false);
+
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeIds, setMergeIds] = useState<Set<number>>(new Set());
   const [mergeName, setMergeName] = useState('');
-  const [mergeLoading, setMergeLoading] = useState(false);
+  const [merging, setMerging] = useState(false);
+
   const navigate = useNavigate();
 
+  const reloadProjects = async () => {
+    const list = await API.labels.getProjects();
+    setProjects(list);
+  };
+
   useEffect(() => {
-    API.labels.getProjects().then(setProjects);
+    Promise.all([API.labels.getProjects(), API.labels.getPresets()])
+      .then(([projList, presetList]) => {
+        setProjects(projList);
+        setPresets(presetList);
+      })
+      .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load projects'));
   }, []);
 
-  const handleCreateProject = async () => {
-    const name = prompt("Enter project name:");
-    if (!name) return;
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q) ||
+        (p.preset || '').toLowerCase().includes(q)
+    );
+  }, [projects, search]);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    setCreating(true);
+    setErrorMsg(null);
     try {
-        await API.labels.createProject(name);
-        const projs = await API.labels.getProjects();
-        setProjects(projs);
-    } catch (error) {
-        console.error("Creation failed:", error);
-        alert("Creation failed.");
+      await API.labels.createProject({
+        name: newName.trim(),
+        description: newDesc.trim() || undefined,
+        preset: selectedPreset,
+      });
+      await reloadProjects();
+      setNewName('');
+      setNewDesc('');
+      setCreateOpen(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create project');
+    } finally {
+      setCreating(false);
     }
   };
 
   const handleMerge = async () => {
-    if (selectedProjectIds.size < 2) {
-        alert("Please select at least 2 projects to merge.");
-        return;
-    }
-    if (!mergeName) {
-        alert("Please enter a name for the new project.");
-        return;
-    }
-
-    setMergeLoading(true);
+    if (mergeIds.size < 2 || !mergeName.trim()) return;
+    setMerging(true);
+    setErrorMsg(null);
     try {
-        const result = await API.labels.mergeProjects(Array.from(selectedProjectIds), mergeName);
-        if (result.status === 'success') {
-            alert("Projects merged successfully!");
-            setIsMergeModalOpen(false);
-            setSelectedProjectIds(new Set());
-            setMergeName('');
-            const projs = await API.labels.getProjects();
-            setProjects(projs);
-        }
-    } catch (error) {
-        console.error("Merge failed:", error);
-        alert("Merge failed.");
+      await API.labels.mergeProjects(Array.from(mergeIds), mergeName.trim());
+      await reloadProjects();
+      setMergeOpen(false);
+      setMergeIds(new Set());
+      setMergeName('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to merge projects');
     } finally {
-        setMergeLoading(false);
+      setMerging(false);
+    }
+  };
+
+  const handleDelete = async (e: React.MouseEvent, proj: Project) => {
+    e.stopPropagation();
+    if (!confirm(`Delete project "${proj.name}" and all its labels?`)) return;
+    try {
+      await API.labels.deleteProject(proj.id);
+      await reloadProjects();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete project');
     }
   };
 
   return (
     <MainLayout>
-      <div className="p-10 max-w-6xl mx-auto space-y-10">
-        <header className="flex justify-between items-center">
-            <div>
-                <h1 className="text-3xl font-bold tracking-tight text-white mb-2 font-cyber tracking-tight">MY_PROJECTS</h1>
-                <p className="text-white/40 uppercase text-[10px] tracking-[0.2em] font-black">Central Intelligence & Dataset Hub</p>
-            </div>
-            <div className="flex gap-4">
-                <button
-                    onClick={() => setIsMergeModalOpen(true)}
-                    className="bg-white/5 border border-white/20 text-white px-6 py-2.5 rounded-2xl font-bold flex items-center gap-2 hover:bg-white/10 transition-all uppercase text-xs"
-                >
-                    Merge Projects
-                </button>
-                <button
-                    onClick={handleCreateProject}
-                    className="bg-accent text-black px-6 py-2.5 rounded-2xl font-bold flex items-center gap-2 hover:bg-white transition-all shadow-[0_0_30px_rgba(0,255,65,0.3)] uppercase text-xs"
-                >
-                    <Plus className="w-5 h-5" /> New Project
-                </button>
-            </div>
+      <div className="p-8 max-w-6xl mx-auto space-y-6">
+        <header className="flex flex-wrap justify-between items-center gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold text-white tracking-tight">Driving Projects</h1>
+            <p className="text-sm text-slate-400 mt-1">
+              Manage multi-task self-driving datasets across 2D detection, lane topology, drivable
+              area, and ego trajectory.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMergeOpen(true)}
+              disabled={projects.length < 2}
+              className="px-4 py-2 rounded-lg border border-white/15 bg-[#171c27] hover:bg-white/10 text-sm font-medium text-slate-200 flex items-center gap-2 disabled:opacity-40"
+            >
+              <GitMerge className="w-4 h-4" />
+              Merge Projects
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              New Project
+            </button>
+          </div>
         </header>
 
-        <div className="flex gap-4 items-center bg-white/5 p-3 rounded-2xl border border-white/10">
-            <div className="flex-1 flex items-center gap-3 px-3">
-                <Search className="w-5 h-5 text-white/20" />
-                <input placeholder="SEARCH_VECTORS..." className="bg-transparent border-none focus:ring-0 text-sm w-full outline-none font-black tracking-widest text-white/60" />
-            </div>
+        {errorMsg && (
+          <div className="p-3.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-sm text-rose-200 flex items-center justify-between">
+            <span>{errorMsg}</span>
+            <button type="button" onClick={() => setErrorMsg(null)} className="p-1">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl bg-[#11151d] border border-white/10">
+          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter projects by name, description, or preset..."
+            className="w-full bg-transparent text-sm text-slate-100 placeholder:text-slate-500 outline-none"
+          />
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-            {projects.map((proj) => (
-                <ProjectCard
-                    key={proj.id}
-                    title={proj.name}
-                    type="Neural Dataset"
-                    images={0}
-                    models={0}
-                    updated="Just now"
-                    onClick={() => navigate(`/dataset/${proj.id}`)}
-                    onDelete={(e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        if (confirm(`Delete project "${proj.name}"? This will remove all associated labels.`)) {
-                            API.labels.deleteProject(proj.id).then(() => {
-                                API.labels.getProjects().then(setProjects);
-                            });
-                        }
-                    }}
-                />
-            ))}
-             <div onClick={handleCreateProject} className="border-4 border-dashed border-white/5 rounded-[2.5rem] flex flex-col items-center justify-center p-12 text-white/10 hover:text-accent/40 hover:border-accent/20 transition-all cursor-pointer group">
-                <Plus className="w-16 h-16 mb-4 group-hover:scale-110 transition-transform" />
-                <span className="font-black tracking-[0.3em] text-[10px]">CREATE_NEW</span>
-             </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {filteredProjects.map((proj) => {
+            const total = proj.sample_count ?? 0;
+            const labeled = proj.labeled_count ?? 0;
+            const pct = total > 0 ? Math.round((labeled / total) * 100) : 0;
+            return (
+              <div
+                key={proj.id}
+                onClick={() => navigate(`/dataset/${proj.id}`)}
+                className="studio-card p-5 cursor-pointer hover:border-blue-500/40 transition-colors flex flex-col justify-between gap-4 relative group"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-lg bg-blue-600/15 text-blue-400 flex items-center justify-center shrink-0">
+                      <Folder className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-semibold text-white group-hover:text-blue-300 truncate">
+                        {proj.name}
+                      </h3>
+                      <span className="text-[13px] font-mono text-slate-400">
+                        {proj.preset || 'full_autonomous'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDelete(e, proj)}
+                    aria-label={`Delete ${proj.name}`}
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {proj.description && (
+                  <p className="text-[13px] text-slate-400 line-clamp-2">{proj.description}</p>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(proj.modes || []).map((m) => (
+                    <span
+                      key={m}
+                      className="px-2 py-0.5 rounded bg-[#0b0d12] border border-white/10 text-[13px] text-slate-300 capitalize"
+                    >
+                      {m}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-white/10">
+                  <div className="flex justify-between text-[13px]">
+                    <span className="text-slate-400 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5" />
+                      {labeled.toLocaleString()} / {total.toLocaleString()} labeled
+                    </span>
+                    <span className="font-mono text-emerald-400">{pct}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-blue-500 transition-all"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[13px] text-slate-500">
+                    <span>{proj.classes.length} classes</span>
+                    <span>{new Date(proj.created_at).toLocaleDateString()}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="min-h-[210px] rounded-xl border-2 border-dashed border-white/15 bg-[#11151d]/40 hover:border-blue-500/50 hover:bg-blue-500/5 transition-colors flex flex-col items-center justify-center gap-2 text-slate-400 hover:text-blue-300"
+          >
+            <Plus className="w-8 h-8" />
+            <span className="text-sm font-medium">Create New Project</span>
+          </button>
         </div>
       </div>
 
-      {/* Merge Modal */}
-      {isMergeModalOpen && (
-        <div className="fixed inset-0 bg-black/90 backdrop-blur-xl z-[100] flex items-center justify-center p-6">
-            <div className="w-full max-w-2xl bg-[#0a0a0c] border-2 border-white/20 rounded-[3rem] overflow-hidden shadow-[0_0_100px_rgba(0,255,65,0.1)]">
-                <div className="p-10 border-b border-white/10 bg-white/5">
-                    <h2 className="text-2xl font-black text-white font-cyber tracking-tighter uppercase">Merge_Datasets</h2>
+      {/* Create Project Modal with Self-Driving Preset Picker */}
+      {createOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreate}
+            className="w-full max-w-2xl bg-[#11151d] border border-white/15 rounded-xl overflow-hidden shadow-2xl"
+          >
+            <header className="px-6 py-4 border-b border-white/10 flex justify-between items-center">
+              <div>
+                <h2 className="text-lg font-semibold text-white">New Self-Driving Project</h2>
+                <p className="text-[13px] text-slate-400">
+                  Choose an annotation preset tailored to your autonomous driving task.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </header>
+
+            <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto studio-scrollbar">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-200">Project Name</label>
+                  <input
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="e.g. urban_hanoi_e2e"
+                    className="studio-input w-full"
+                  />
                 </div>
-                <div className="p-10 space-y-8">
-                    <div className="space-y-4">
-                        <label className="text-xs font-black text-white/40 uppercase tracking-widest">Target Project Name</label>
-                        <input
-                            type="text"
-                            value={mergeName}
-                            onChange={e => setMergeName(e.target.value)}
-                            placeholder="Unified_Dataset_v1"
-                            className="w-full bg-white/5 border-2 border-white/10 rounded-2xl p-4 text-white font-black outline-none focus:border-accent transition-all"
-                        />
-                    </div>
-                    <div className="space-y-4">
-                        <label className="text-xs font-black text-white/40 uppercase tracking-widest">Select Projects to Union ({selectedProjectIds.size})</label>
-                        <div className="grid grid-cols-1 gap-2 max-h-64 overflow-y-auto cyber-scrollbar pr-2">
-                            {projects.map(p => (
-                                <button
-                                    key={p.id}
-                                    onClick={() => {
-                                        const next = new Set(selectedProjectIds);
-                                        if (next.has(p.id)) next.delete(p.id);
-                                        else next.add(p.id);
-                                        setSelectedProjectIds(next);
-                                    }}
-                                    className={`w-full flex items-center justify-between p-4 rounded-xl border-2 transition-all ${
-                                        selectedProjectIds.has(p.id) ? 'bg-accent/20 border-accent text-white' : 'bg-white/5 border-white/5 text-white/40 hover:bg-white/10'
-                                    }`}
-                                >
-                                    <span className="font-bold">{p.name}</span>
-                                    <span className="text-[10px] font-mono opacity-40">{p.classes.length} classes</span>
-                                </button>
-                            ))}
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-200">Description</label>
+                  <input
+                    value={newDesc}
+                    onChange={(e) => setNewDesc(e.target.value)}
+                    placeholder="Optional notes on camera / route"
+                    className="studio-input w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="text-sm font-medium text-slate-200">Self-Driving Preset</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {presets.map((preset) => {
+                    const active = selectedPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setSelectedPreset(preset.id)}
+                        className={`p-4 rounded-xl border text-left transition-colors ${
+                          active
+                            ? 'border-blue-500 bg-blue-500/10 text-white'
+                            : 'border-white/10 bg-[#171c27] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold">{preset.name}</span>
+                          {active && <Check className="w-4 h-4 text-blue-400 shrink-0" />}
                         </div>
-                    </div>
+                        <p className="text-[13px] text-slate-400 mt-1">{preset.description}</p>
+                        <div className="flex flex-wrap gap-1 mt-2.5">
+                          {preset.modes.map((m) => (
+                            <span
+                              key={m}
+                              className="px-2 py-0.5 rounded bg-[#0b0d12] text-[13px] text-slate-300"
+                            >
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="p-10 bg-white/5 border-t border-white/10 flex gap-4">
-                    <button
-                        onClick={() => setIsMergeModalOpen(false)}
-                        className="flex-1 py-4 rounded-2xl border-2 border-white/10 text-white font-black uppercase tracking-widest hover:bg-white/5 transition-all"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        onClick={handleMerge}
-                        disabled={mergeLoading || selectedProjectIds.size < 2 || !mergeName}
-                        className="flex-1 py-4 rounded-2xl bg-accent text-black font-black uppercase tracking-widest shadow-[0_0_30px_rgba(0,255,65,0.3)] hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed"
-                    >
-                        {mergeLoading ? 'Processing...' : 'Execute Merge'}
-                    </button>
-                </div>
+              </div>
             </div>
+
+            <footer className="px-6 py-4 border-t border-white/10 bg-[#0b0d12]/40 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="px-4 py-2 rounded-lg border border-white/15 text-sm text-slate-300 hover:bg-white/5"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creating || !newName.trim()}
+                className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                {creating ? 'Creating...' : 'Create Project'}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {/* Merge Projects Modal */}
+      {mergeOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-[#11151d] border border-white/15 rounded-xl overflow-hidden shadow-2xl">
+            <header className="px-6 py-4 border-b border-white/10 flex justify-between items-center">
+              <h2 className="text-lg font-semibold text-white">Merge Projects</h2>
+              <button
+                type="button"
+                onClick={() => setMergeOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </header>
+            <div className="p-6 space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-200">Unified Project Name</label>
+                <input
+                  value={mergeName}
+                  onChange={(e) => setMergeName(e.target.value)}
+                  placeholder="unified_driving_v1"
+                  className="studio-input w-full"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-slate-200">
+                  Select Projects ({mergeIds.size} selected)
+                </label>
+                <div className="space-y-2 max-h-56 overflow-y-auto studio-scrollbar pr-1">
+                  {projects.map((p) => {
+                    const checked = mergeIds.has(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          const next = new Set(mergeIds);
+                          if (checked) next.delete(p.id);
+                          else next.add(p.id);
+                          setMergeIds(next);
+                        }}
+                        className={`w-full px-3.5 py-2.5 rounded-lg border flex items-center justify-between text-sm ${
+                          checked
+                            ? 'border-blue-500 bg-blue-500/15 text-white'
+                            : 'border-white/10 bg-[#171c27] text-slate-300 hover:bg-white/5'
+                        }`}
+                      >
+                        <span className="font-medium truncate">{p.name}</span>
+                        <span className="text-[13px] font-mono text-slate-400">
+                          {p.sample_count ?? 0} frames
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <footer className="px-6 py-4 border-t border-white/10 bg-[#0b0d12]/40 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setMergeOpen(false)}
+                className="px-4 py-2 rounded-lg border border-white/15 text-sm text-slate-300 hover:bg-white/5"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleMerge}
+                disabled={merging || mergeIds.size < 2 || !mergeName.trim()}
+                className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                {merging ? 'Merging...' : 'Merge Selected'}
+              </button>
+            </footer>
+          </div>
         </div>
       )}
     </MainLayout>
   );
 };
-
-interface ProjectCardProps {
-    title: string;
-    type: string;
-    images: number;
-    models: number;
-    updated: string;
-    active?: boolean;
-    onClick: () => void;
-    onDelete: (e: React.MouseEvent) => void;
-}
-
-const ProjectCard = ({ title, type, images, models, updated, active, onClick, onDelete }: ProjectCardProps) => (
-    <div
-        onClick={onClick}
-        className={cn(
-            "bg-white/5 border border-white/10 rounded-2xl p-6 transition-all cursor-pointer group hover:bg-white/[0.08] hover:border-white/20 hover:translate-y-[-4px] relative",
-            active && "border-accent/40 bg-accent/[0.02]"
-        )}
-    >
-        <button
-            onClick={(e) => { e.stopPropagation(); onDelete(e); }}
-            className="absolute top-4 right-4 p-2 text-red-400/60 hover:text-red-500 hover:bg-red-500/20 rounded-lg transition-all z-20 border border-red-500/20 hover:border-red-500/40"
-        >
-            <Trash2 className="w-4 h-4" />
-        </button>
-        <div className="flex justify-between items-start mb-6">
-            <div className="w-12 h-12 bg-accent/20 rounded-xl flex items-center justify-center">
-                <Folder className="w-6 h-6 text-accent" />
-            </div>
-            <span className="text-[10px] font-cyber text-accent/60 px-2 py-0.5 rounded border border-accent/20 uppercase tracking-tighter">
-                {type}
-            </span>
-        </div>
-        <h3 className="text-lg font-bold text-white mb-4 transition-colors group-hover:text-accent">{title}</h3>
-        <div className="flex items-center gap-4 text-xs text-white/40 mb-6">
-            <span>{images.toLocaleString()} Images</span>
-            <div className="w-1 h-1 rounded-full bg-white/10" />
-            <span>{models} Models</span>
-        </div>
-        <div className="pt-4 border-t border-white/5 flex justify-between items-center">
-            <span className="text-[10px] text-white/20 uppercase tracking-widest">Edited {updated}</span>
-            <div className="flex -space-x-2">
-                {[1,2,3].map(i => (
-                    <div key={i} className="w-6 h-6 rounded-full border-2 border-[#0a0a0c] bg-white/10 flex items-center justify-center text-[8px] text-white/40">U{i}</div>
-                ))}
-            </div>
-        </div>
-    </div>
-)

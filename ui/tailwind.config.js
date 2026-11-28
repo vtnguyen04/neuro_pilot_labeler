@@ -1,33 +1,24 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: [
-    "./index.html",
-    "./src/**/*.{js,ts,jsx,tsx}",
-  ],
+  content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   theme: {
     extend: {
       colors: {
         accent: {
-          DEFAULT: "#00f3ff", // neon cyan
-          hover: "#00d8e6",
+          DEFAULT: "#3b82f6",
+          hover: "#2563eb",
         },
-        border: "#333333",
-        neon: {
-          green: "#00ff41",
-          red: "#ff003c",
-          cyan: "#00f3ff",
-          yellow: "#ffcc00",
+        surface: {
+          canvas: "#0b0d12",
+          panel: "#11151d",
+          elevated: "#171c27",
         },
-        background: {
-          main: "#050505",
-          panel: "#0d0d15",
-        }
       },
       fontFamily: {
-        cyber: ["Orbitron", "sans-serif"],
-        rajdhani: ["Rajdhani", "sans-serif"],
-      }
+        sans: ["Inter", "system-ui", "sans-serif"],
+        mono: ["JetBrains Mono", "ui-monospace", "monospace"],
+      },
     },
   },
   plugins: [],
-}
+};

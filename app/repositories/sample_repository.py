@@ -1,3 +1,7 @@
+"""SQLite sample repository with unified filter builder and self-driving analytics."""
+
+from __future__ import annotations
+
 import sqlite3
 from typing import Any
 
@@ -6,10 +10,28 @@ from ..domain.models.sample import Sample
 from .base_repository import BaseRepository
 
 
+def _json_array_presence(field: str, present: bool) -> str:
+    if present:
+        return f"json_array_length(json_extract(data, '$.{field}')) > 0"
+    return (
+        f"(json_extract(data, '$.{field}') IS NULL OR "
+        f"json_type(data, '$.{field}') IS NULL OR "
+        f"json_array_length(json_extract(data, '$.{field}')) = 0)"
+    )
+
+
+def _trajectory_presence(present: bool) -> str:
+    """Match any trajectory representation: 2D waypoints, spline control_points, or 3D plan."""
+    fields = ("waypoints", "control_points", "trajectory_3d")
+    joiner = " OR " if present else " AND "
+    return "(" + joiner.join(_json_array_presence(f, present) for f in fields) + ")"
+
+
 class SampleRepository(BaseRepository, ISampleRepository):
-    def _init_db(self):
+    def _init_db(self) -> None:
         with self._get_connection() as conn:
-            conn.execute("""
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS samples (
                     image_name TEXT PRIMARY KEY,
                     image_path TEXT,
@@ -19,9 +41,61 @@ class SampleRepository(BaseRepository, ISampleRepository):
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (project_id) REFERENCES projects(id)
                 )
-            """)
+                """
+            )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_is_labeled ON samples(is_labeled)")
             conn.commit()
+
+    @staticmethod
+    def _build_filter_clause(
+        is_labeled: bool | None = None,
+        split: str | None = None,
+        project_id: int | None = None,
+        class_id: int | None = None,
+        command: int | None = None,
+        has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
+    ) -> tuple[list[str], list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if is_labeled is not None:
+            clauses.append("is_labeled = ?")
+            params.append(1 if is_labeled else 0)
+        if split:
+            clauses.append("image_path LIKE ?")
+            params.append(f"%/{split}/%")
+        if project_id is not None:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        if class_id is not None:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM json_each(data, '$.bboxes') "
+                "WHERE json_extract(value, '$.category') = ?)"
+            )
+            params.append(class_id)
+        if command is not None:
+            clauses.append("json_extract(data, '$.command') = ?")
+            params.append(command)
+        if has_control_points is not None:
+            clauses.append(_trajectory_presence(has_control_points))
+        if has_lanes is not None:
+            clauses.append(_json_array_presence("polylines", has_lanes))
+        if has_polygons is not None:
+            clauses.append(_json_array_presence("polygons", has_polygons))
+        if weather:
+            clauses.append("json_extract(data, '$.scene_attributes.weather') = ?")
+            params.append(weather)
+        if time_of_day:
+            clauses.append("json_extract(data, '$.scene_attributes.time_of_day') = ?")
+            params.append(time_of_day)
+        if search:
+            clauses.append("image_name LIKE ?")
+            params.append(f"%{search}%")
+        return clauses, params
 
     def get_all_samples(
         self,
@@ -33,47 +107,31 @@ class SampleRepository(BaseRepository, ISampleRepository):
         class_id: int | None = None,
         command: int | None = None,
         has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
+        weather: str | None = None,
+        time_of_day: str | None = None,
+        search: str | None = None,
     ) -> list[Sample]:
-        query = "SELECT image_name as filename, is_labeled, updated_at, data, image_path, project_id FROM samples"
-        where_clauses = []
-        params = []
-
-        if is_labeled is not None:
-            where_clauses.append("is_labeled = ?")
-            params.append(1 if is_labeled else 0)
-
-        if split:
-            where_clauses.append("image_path LIKE ?")
-            params.append(f"%/{split}/%")
-
-        if project_id is not None:
-            where_clauses.append("project_id = ?")
-            params.append(project_id)
-
-        if class_id is not None:
-            where_clauses.append(
-                "EXISTS (SELECT 1 FROM json_each(data, '$.bboxes') WHERE json_extract(value, '$.category') = ?)"
-            )
-            params.append(class_id)
-
-        if command is not None:
-            where_clauses.append("json_extract(data, '$.command') = ?")
-            params.append(command)
-
-        if has_control_points is not None:
-            if has_control_points:
-                where_clauses.append("json_array_length(json_extract(data, '$.control_points')) > 0")
-            else:
-                # Handle both null, non-existent, and empty array
-                where_clauses.append(
-                    "(json_extract(data, '$.control_points') IS NULL OR "
-                    "json_type(data, '$.control_points') IS NULL OR "
-                    "json_array_length(json_extract(data, '$.control_points')) = 0)"
-                )
-
-        if where_clauses:
-            query += " WHERE " + " AND ".join(where_clauses)
-
+        query = (
+            "SELECT image_name as filename, is_labeled, updated_at, data, image_path, project_id "
+            "FROM samples"
+        )
+        clauses, params = self._build_filter_clause(
+            is_labeled,
+            split,
+            project_id,
+            class_id,
+            command,
+            has_control_points,
+            has_lanes,
+            has_polygons,
+            weather,
+            time_of_day,
+            search,
+        )
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
 
@@ -84,17 +142,16 @@ class SampleRepository(BaseRepository, ISampleRepository):
     def get_sample(self, filename: str) -> Sample | None:
         with self._get_connection() as conn:
             row = conn.execute(
-                "SELECT image_name as filename, * FROM samples WHERE image_name = ?", (filename,)
+                "SELECT image_name as filename, * FROM samples WHERE image_name = ?",
+                (filename,),
             ).fetchone()
-            if not row:
-                return None
-            return Sample.from_row(dict(row))
+            return Sample.from_row(dict(row)) if row else None
 
     def add_sample(self, sample: Sample) -> None:
         with self._get_connection() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO samples (image_name, image_path, project_id, data, is_labeled) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO samples "
+                "(image_name, image_path, project_id, data, is_labeled) VALUES (?, ?, ?, ?, ?)",
                 (
                     sample.filename,
                     sample.image_path,
@@ -108,7 +165,8 @@ class SampleRepository(BaseRepository, ISampleRepository):
     def save_label(self, sample: Sample) -> None:
         with self._get_connection() as conn:
             conn.execute(
-                "UPDATE samples SET data = ?, is_labeled = ?, updated_at = CURRENT_TIMESTAMP WHERE image_name = ?",
+                "UPDATE samples SET data = ?, is_labeled = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE image_name = ?",
                 (sample.label_data.to_json_str(), 1 if sample.is_labeled else 0, sample.filename),
             )
             conn.commit()
@@ -126,59 +184,23 @@ class SampleRepository(BaseRepository, ISampleRepository):
         class_id: int | None = None,
         command: int | None = None,
         has_control_points: bool | None = None,
+        has_lanes: bool | None = None,
+        has_polygons: bool | None = None,
     ) -> list[str]:
-        """Delete samples based on filters and return the list of filenames."""
-        where_clauses = []
-        params = []
-
-        if is_labeled is not None:
-            where_clauses.append("is_labeled = ?")
-            params.append(1 if is_labeled else 0)
-
-        if split:
-            where_clauses.append("image_path LIKE ?")
-            params.append(f"%/{split}/%")
-
-        if project_id is not None:
-            where_clauses.append("project_id = ?")
-            params.append(project_id)
-
-        if class_id is not None:
-            where_clauses.append(
-                "EXISTS (SELECT 1 FROM json_each(data, '$.bboxes') WHERE json_extract(value, '$.category') = ?)"
-            )
-            params.append(class_id)
-
-        if command is not None:
-            where_clauses.append("json_extract(data, '$.command') = ?")
-            params.append(command)
-
-        if has_control_points is not None:
-            if has_control_points:
-                where_clauses.append("json_array_length(json_extract(data, '$.control_points')) > 0")
-            else:
-                # Handle both null, non-existent, and empty array
-                where_clauses.append(
-                    "(json_extract(data, '$.control_points') IS NULL OR "
-                    "json_type(data, '$.control_points') IS NULL OR "
-                    "json_array_length(json_extract(data, '$.control_points')) = 0)"
-                )
-
-        if not where_clauses:
-            return []  # Prevent accidental delete all
-
-        # First get filenames to handle physical file cleanup later
-        select_query = "SELECT image_name FROM samples WHERE " + " AND ".join(where_clauses)
-        delete_query = "DELETE FROM samples WHERE " + " AND ".join(where_clauses)
-
+        clauses, params = self._build_filter_clause(
+            is_labeled, split, project_id, class_id, command, has_control_points, has_lanes, has_polygons
+        )
+        if not clauses:
+            return []
+        where_sql = " WHERE " + " AND ".join(clauses)
         with self._get_connection() as conn:
-            rows = conn.execute(select_query, params).fetchall()
+            rows = conn.execute(f"SELECT image_name FROM samples{where_sql}", params).fetchall()
             filenames = [r["image_name"] for r in rows]
-            conn.execute(delete_query, params)
+            conn.execute(f"DELETE FROM samples{where_sql}", params)
             conn.commit()
             return filenames
 
-    def duplicate_sample(self, filename: str, new_filename: str):
+    def duplicate_sample(self, filename: str, new_filename: str) -> None:
         with self._get_connection() as conn:
             row = conn.execute("SELECT * FROM samples WHERE image_name = ?", (filename,)).fetchone()
             if row:
@@ -186,7 +208,13 @@ class SampleRepository(BaseRepository, ISampleRepository):
                     conn.execute(
                         "INSERT INTO samples (image_name, image_path, project_id, data, is_labeled) "
                         "VALUES (?, ?, ?, ?, ?)",
-                        (new_filename, row["image_path"], row["project_id"], row["data"], row["is_labeled"]),
+                        (
+                            new_filename,
+                            row["image_path"],
+                            row["project_id"],
+                            row["data"],
+                            row["is_labeled"],
+                        ),
                     )
                     conn.commit()
                 except sqlite3.IntegrityError:
@@ -194,8 +222,10 @@ class SampleRepository(BaseRepository, ISampleRepository):
 
     def count_references_to_path(self, image_path: str) -> int:
         with self._get_connection() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM samples WHERE image_path = ?", (image_path,)).fetchone()
-            return row[0]
+            row = conn.execute(
+                "SELECT COUNT(*) FROM samples WHERE image_path = ?", (image_path,)
+            ).fetchone()
+            return int(row[0])
 
     def delete_by_project(self, project_id: int) -> None:
         with self._get_connection() as conn:
@@ -205,89 +235,105 @@ class SampleRepository(BaseRepository, ISampleRepository):
     def get_stats(self, project_id: int | None = None) -> dict[str, Any]:
         with self._get_connection() as conn:
 
-            def get_count(split: str | None = None, labeled: bool | None = None):
-                q = "SELECT COUNT(*) FROM samples"
-                clauses = []
-                p = []
-                if split:
-                    clauses.append("image_path LIKE ?")
-                    p.append(f"%/{split}/%")
-                if labeled is not None:
-                    clauses.append("is_labeled = ?")
-                    p.append(1 if labeled else 0)
-                if project_id:
-                    clauses.append("project_id = ?")
-                    p.append(project_id)
-
-                if clauses:
-                    q += " WHERE " + " AND ".join(clauses)
-                return conn.execute(q, p).fetchone()[0]
+            def _count(split: str | None = None, labeled: bool | None = None) -> int:
+                clauses, params = self._build_filter_clause(
+                    is_labeled=labeled, split=split, project_id=project_id
+                )
+                sql = "SELECT COUNT(*) FROM samples" + (
+                    " WHERE " + " AND ".join(clauses) if clauses else ""
+                )
+                return int(conn.execute(sql, params).fetchone()[0])
 
             return {
-                "raw": get_count("raw"),
-                "train": get_count("train"),
-                "val": get_count("val"),
-                "test": get_count("test"),
-                "labeled": get_count(labeled=True),
-                "total": get_count(),
+                "raw": _count("raw"),
+                "train": _count("train"),
+                "val": _count("val"),
+                "test": _count("test"),
+                "labeled": _count(labeled=True),
+                "total": _count(),
             }
 
     def get_analytics(self, project_id: int) -> dict[str, Any]:
         with self._get_connection() as conn:
-            class_dist_query = """
+            cls_rows = conn.execute(
+                "SELECT json_extract(value, '$.category') AS k, COUNT(*) AS c "
+                "FROM samples, json_each(data, '$.bboxes') WHERE project_id = ? GROUP BY k",
+                (project_id,),
+            ).fetchall()
+            cmd_rows = conn.execute(
+                "SELECT json_extract(data, '$.command') AS k, COUNT(*) AS c "
+                "FROM samples WHERE project_id = ? AND is_labeled = 1 GROUP BY k",
+                (project_id,),
+            ).fetchall()
+            lane_rows = conn.execute(
+                "SELECT json_extract(value, '$.lane_type') AS k, COUNT(*) AS c "
+                "FROM samples, json_each(data, '$.polylines') WHERE project_id = ? GROUP BY k",
+                (project_id,),
+            ).fetchall()
+            poly_rows = conn.execute(
+                "SELECT json_extract(value, '$.label') AS k, COUNT(*) AS c "
+                "FROM samples, json_each(data, '$.polygons') WHERE project_id = ? GROUP BY k",
+                (project_id,),
+            ).fetchall()
+            weather_rows = conn.execute(
+                "SELECT COALESCE(json_extract(data, '$.scene_attributes.weather'), 'clear') AS k, "
+                "COUNT(*) AS c FROM samples WHERE project_id = ? AND is_labeled = 1 GROUP BY k",
+                (project_id,),
+            ).fetchall()
+            tod_rows = conn.execute(
+                "SELECT COALESCE(json_extract(data, '$.scene_attributes.time_of_day'), 'day') AS k, "
+                "COUNT(*) AS c FROM samples WHERE project_id = ? AND is_labeled = 1 GROUP BY k",
+                (project_id,),
+            ).fetchall()
+            agg = conn.execute(
+                """
                 SELECT
-                    json_extract(value, '$.category') as class_id,
-                    COUNT(*) as count
-                FROM samples, json_each(data, '$.bboxes')
-                WHERE project_id = ?
-                GROUP BY class_id
-            """
-            class_dist_rows = conn.execute(class_dist_query, (project_id,)).fetchall()
-            class_dist = {row["class_id"]: row["count"] for row in class_dist_rows}
-
-            cmd_dist_query = """
-                SELECT
-                    json_extract(data, '$.command') as command_id,
-                    COUNT(*) as count
-                FROM samples
-                WHERE project_id = ? AND is_labeled = 1
-                GROUP BY command_id
-            """
-            cmd_dist_rows = conn.execute(cmd_dist_query, (project_id,)).fetchall()
-            cmd_dist = {row["command_id"]: row["count"] for row in cmd_dist_rows if row["command_id"] is not None}
-
-            stats_query = """
-                SELECT
-                    COUNT(*) as total_samples,
-                    SUM(is_labeled) as labeled_samples,
-                    SUM(json_array_length(json_extract(data, '$.bboxes'))) as total_bboxes,
-                    SUM(json_array_length(json_extract(data, '$.waypoints'))) as total_waypoints
-                FROM samples
-                WHERE project_id = ?
-            """
-            stats_row = conn.execute(stats_query, (project_id,)).fetchone()
-
-            wp_samples_query = """
-                SELECT COUNT(*)
-                FROM samples
-                WHERE project_id = ? AND json_array_length(json_extract(data, '$.waypoints')) > 0
-            """
-            wp_samples = conn.execute(wp_samples_query, (project_id,)).fetchone()[0]
+                    COUNT(*) AS total_samples,
+                    COALESCE(SUM(is_labeled), 0) AS labeled_samples,
+                    COALESCE(SUM(json_array_length(json_extract(data, '$.bboxes'))), 0) AS total_bboxes,
+                    COALESCE(SUM(json_array_length(json_extract(data, '$.waypoints'))), 0) AS total_waypoints,
+                    COALESCE(SUM(json_array_length(json_extract(data, '$.polylines'))), 0) AS total_polylines,
+                    COALESCE(SUM(json_array_length(json_extract(data, '$.polygons'))), 0) AS total_polygons,
+                    SUM(
+                        CASE WHEN json_array_length(json_extract(data, '$.waypoints')) > 0
+                        THEN 1 ELSE 0 END
+                    ) AS wp_samples,
+                    SUM(
+                        CASE WHEN json_array_length(json_extract(data, '$.polylines')) > 0
+                        THEN 1 ELSE 0 END
+                    ) AS lane_samples,
+                    SUM(
+                        CASE WHEN json_array_length(json_extract(data, '$.polygons')) > 0
+                        THEN 1 ELSE 0 END
+                    ) AS poly_samples
+                FROM samples WHERE project_id = ?
+                """,
+                (project_id,),
+            ).fetchone()
 
             return {
-                "class_distribution": class_dist,
-                "command_distribution": cmd_dist,
-                "total_samples": stats_row["total_samples"],
-                "labeled_samples": stats_row["labeled_samples"],
-                "total_bboxes": stats_row["total_bboxes"] or 0,
-                "total_waypoints": stats_row["total_waypoints"] or 0,
-                "samples_with_waypoints": wp_samples,
+                "class_distribution": {r["k"]: r["c"] for r in cls_rows if r["k"] is not None},
+                "command_distribution": {r["k"]: r["c"] for r in cmd_rows if r["k"] is not None},
+                "lane_distribution": {r["k"]: r["c"] for r in lane_rows if r["k"] is not None},
+                "polygon_distribution": {r["k"]: r["c"] for r in poly_rows if r["k"] is not None},
+                "weather_distribution": {r["k"]: r["c"] for r in weather_rows if r["k"] is not None},
+                "time_of_day_distribution": {r["k"]: r["c"] for r in tod_rows if r["k"] is not None},
+                "total_samples": agg["total_samples"] or 0,
+                "labeled_samples": agg["labeled_samples"] or 0,
+                "total_bboxes": agg["total_bboxes"] or 0,
+                "total_waypoints": agg["total_waypoints"] or 0,
+                "total_polylines": agg["total_polylines"] or 0,
+                "total_polygons": agg["total_polygons"] or 0,
+                "samples_with_waypoints": agg["wp_samples"] or 0,
+                "samples_with_lanes": agg["lane_samples"] or 0,
+                "samples_with_polygons": agg["poly_samples"] or 0,
             }
 
     def get_raw_samples_for_project(self, project_id: int) -> list[dict[str, Any]]:
         with self._get_connection() as conn:
             rows = conn.execute(
-                "SELECT rowid as id, data FROM samples WHERE project_id = ? AND data IS NOT NULL", (project_id,)
+                "SELECT rowid as id, data FROM samples WHERE project_id = ? AND data IS NOT NULL",
+                (project_id,),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -296,20 +342,25 @@ class SampleRepository(BaseRepository, ISampleRepository):
             conn.execute("UPDATE samples SET data = ? WHERE rowid = ?", (raw_data_str, sample_id))
             conn.commit()
 
+    def bulk_update_raw_sample_data(self, updates: list[tuple[str, int]]) -> None:
+        if not updates:
+            return
+        with self._get_connection() as conn:
+            conn.executemany("UPDATE samples SET data = ? WHERE rowid = ?", updates)
+            conn.commit()
+
     def delete_unlabeled_samples(self, project_id: int | None = None) -> int:
-        """Delete all samples where is_labeled = 0. Optionally filter by project_id."""
         with self._get_connection() as conn:
             if project_id is not None:
-                cursor = conn.execute(
-                    "DELETE FROM samples WHERE is_labeled = 0 AND project_id = ?",
-                    (project_id,)
+                cur = conn.execute(
+                    "DELETE FROM samples WHERE is_labeled = 0 AND project_id = ?", (project_id,)
                 )
             else:
-                cursor = conn.execute("DELETE FROM samples WHERE is_labeled = 0")
+                cur = conn.execute("DELETE FROM samples WHERE is_labeled = 0")
             conn.commit()
-            return cursor.rowcount
+            return int(cur.rowcount)
 
-    def reset_label(self, filename: str):
+    def reset_label(self, filename: str) -> None:
         sample = self.get_sample(filename)
         if sample:
             sample.reset_label()
@@ -323,20 +374,14 @@ class SampleRepository(BaseRepository, ISampleRepository):
         class_map: dict[int, int],
         command_map: dict[int, int],
     ) -> None:
-        """Copy a sample to a new project with re-mapped class and command IDs."""
         sample = self.get_sample(filename)
         if not sample:
             return
-
-        # Map class IDs in bboxes
         for bbox in sample.label_data.bboxes:
             if bbox.category in class_map:
                 bbox.category = class_map[bbox.category]
-
-        # Map command ID
         if sample.label_data.command in command_map:
             sample.label_data.command = command_map[sample.label_data.command]
-
         with self._get_connection() as conn:
             try:
                 conn.execute(
@@ -352,5 +397,4 @@ class SampleRepository(BaseRepository, ISampleRepository):
                 )
                 conn.commit()
             except sqlite3.IntegrityError:
-                # If new_filename already exists, skip or handle accordingly
                 pass

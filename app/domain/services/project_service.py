@@ -1,14 +1,43 @@
+"""Project domain service supporting presets, configurable modes, and full analytics."""
+
+from __future__ import annotations
+
 import json
 from typing import Any
 
 from ..interfaces.repository import IProjectRepository, ISampleRepository
+from ..models.presets import (
+    LEGACY_DEFAULT_COMMANDS,
+    SELF_DRIVING_PRESETS,
+    get_preset,
+)
 from ..models.project import Project
 
 
+def _named_dist(raw_map: dict[Any, int], names: list[str]) -> list[dict[str, Any]]:
+    items = []
+    for raw_id, count in raw_map.items():
+        idx = int(raw_id)
+        label = names[idx] if 0 <= idx < len(names) else f"Unknown-{idx}"
+        items.append({"id": idx, "name": label, "count": count})
+    items.sort(key=lambda x: x["count"], reverse=True)
+    return items
+
+
+def _keyed_dist(raw_map: dict[str, int]) -> list[dict[str, Any]]:
+    items = [{"name": str(k), "count": int(v)} for k, v in raw_map.items()]
+    items.sort(key=lambda x: x["count"], reverse=True)
+    return items
+
+
 class ProjectService:
-    def __init__(self, project_repo: IProjectRepository, sample_repo: ISampleRepository):
+    def __init__(self, project_repo: IProjectRepository, sample_repo: ISampleRepository) -> None:
         self.project_repo = project_repo
         self.sample_repo = sample_repo
+
+    @staticmethod
+    def list_presets() -> list[dict[str, Any]]:
+        return list(SELF_DRIVING_PRESETS.values())
 
     def get_projects(self) -> list[Project]:
         return self.project_repo.get_projects()
@@ -22,44 +51,76 @@ class ProjectService:
         description: str | None = None,
         classes: list[str] | None = None,
         commands: list[str] | None = None,
+        preset: str = "full_autonomous",
+        modes: list[str] | None = None,
+        lane_types: list[str] | None = None,
+        polygon_classes: list[str] | None = None,
     ) -> int:
-        p = Project(
+        preset_cfg = get_preset(preset)
+        proj = Project(
             name=name,
-            description=description,
-            classes=classes or [],
-            commands=commands or ["FOLLOW_LANE", "TURN_LEFT", "TURN_RIGHT", "STRAIGHT"],
+            description=description if description is not None else preset_cfg["description"],
+            preset=preset_cfg["id"],
+            modes=modes if modes is not None else list(preset_cfg["modes"]),
+            classes=classes if classes is not None else [],
+            commands=commands if commands is not None else list(LEGACY_DEFAULT_COMMANDS),
+            lane_types=lane_types if lane_types is not None else list(preset_cfg["lane_types"]),
+            polygon_classes=(
+                polygon_classes
+                if polygon_classes is not None
+                else list(preset_cfg["polygon_classes"])
+            ),
         )
-        return self.project_repo.create_project(p)
+        return self.project_repo.create_project(proj)
+
+    def update_config(
+        self,
+        project_id: int,
+        modes: list[str] | None = None,
+        classes: list[str] | None = None,
+        commands: list[str] | None = None,
+        lane_types: list[str] | None = None,
+        polygon_classes: list[str] | None = None,
+    ) -> Project | None:
+        proj = self.get_project(project_id)
+        if not proj:
+            return None
+        if modes is not None:
+            proj.modes = modes
+        if classes is not None:
+            proj.classes = classes
+        if commands is not None:
+            proj.commands = commands
+        if lane_types is not None:
+            proj.lane_types = lane_types
+        if polygon_classes is not None:
+            proj.polygon_classes = polygon_classes
+        self.project_repo.update_project(proj)
+        return proj
 
     def delete_project(self, project_id: int) -> None:
         self.sample_repo.delete_by_project(project_id)
         self.project_repo.delete_project(project_id)
 
     def get_classes(self, project_id: int) -> list[str]:
-        p = self.get_project(project_id)
-        return p.classes if p else []
+        proj = self.get_project(project_id)
+        return proj.classes if proj else []
 
     def update_classes(self, project_id: int, classes: list[str]) -> None:
-        p = self.get_project(project_id)
-        if p:
-            p.classes = classes
-            self.project_repo.update_project(p)
+        self.update_config(project_id, classes=classes)
 
     def delete_class(self, project_id: int, class_index: int) -> dict[str, Any]:
-        p = self.get_project(project_id)
-        if not p or class_index < 0 or class_index >= len(p.classes):
+        proj = self.get_project(project_id)
+        if not proj or class_index < 0 or class_index >= len(proj.classes):
             return {"status": "error", "message": "Invalid class index"}
 
-        p.remove_class(class_index)
-        self.project_repo.update_project(p)
+        proj.remove_class(class_index)
+        self.project_repo.update_project(proj)
 
-        raw_samples = self.sample_repo.get_raw_samples_for_project(project_id)
-        for row in raw_samples:
-            sample_id = row["id"]
+        for row in self.sample_repo.get_raw_samples_for_project(project_id):
             data_str = row["data"]
             if not data_str:
                 continue
-
             try:
                 data = json.loads(data_str)
             except Exception:
@@ -67,111 +128,76 @@ class ProjectService:
 
             modified = False
             if "bboxes" in data:
-                new_boxes = []
+                kept = []
                 for box in data["bboxes"]:
                     cat = box.get("category")
-                    if cat is None:
-                        new_boxes.append(box)
-                        continue
-                    if cat == class_index:
+                    if cat is None or cat < class_index:
+                        kept.append(box)
+                    elif cat == class_index:
                         modified = True
-                        continue
-                    elif cat > class_index:
+                    else:
                         box["category"] = cat - 1
                         modified = True
-                        new_boxes.append(box)
-                    else:
-                        new_boxes.append(box)
+                        kept.append(box)
                 if modified:
-                    data["bboxes"] = new_boxes
-
+                    data["bboxes"] = kept
             if modified:
-                self.sample_repo.update_raw_sample_data(sample_id, json.dumps(data))
+                self.sample_repo.update_raw_sample_data(row["id"], json.dumps(data))
 
-        return {"status": "success", "classes": p.classes}
+        return {"status": "success", "classes": proj.classes}
 
     def get_commands(self, project_id: int) -> list[str]:
-        p = self.get_project(project_id)
-        return p.commands if p else ["FOLLOW_LANE", "TURN_LEFT", "TURN_RIGHT", "STRAIGHT"]
+        proj = self.get_project(project_id)
+        return proj.commands if proj else list(LEGACY_DEFAULT_COMMANDS)
 
     def update_commands(self, project_id: int, commands: list[str]) -> None:
-        p = self.get_project(project_id)
-        if p:
-            p.commands = commands
-            self.project_repo.update_project(p)
+        self.update_config(project_id, commands=commands)
 
     def get_analytics(self, project_id: int) -> dict[str, Any]:
-        p = self.get_project(project_id)
-        classes = p.classes if p else []
-        commands = p.commands if p else []
+        proj = self.get_project(project_id)
+        classes = proj.classes if proj else []
+        commands = proj.commands if proj else []
 
-        raw_stats = self.sample_repo.get_analytics(project_id)
+        stats = self.sample_repo.get_analytics(project_id)
+        stats["class_distribution"] = _named_dist(stats.get("class_distribution", {}), classes)
+        stats["command_distribution"] = _named_dist(stats.get("command_distribution", {}), commands)
+        stats["lane_distribution"] = _keyed_dist(stats.get("lane_distribution", {}))
+        stats["polygon_distribution"] = _keyed_dist(stats.get("polygon_distribution", {}))
+        stats["weather_distribution"] = _keyed_dist(stats.get("weather_distribution", {}))
+        stats["time_of_day_distribution"] = _keyed_dist(stats.get("time_of_day_distribution", {}))
+        return stats
 
-        class_distribution = []
-        for class_id, count in raw_stats["class_distribution"].items():
-            if int(class_id) < len(classes):
-                name = classes[int(class_id)]
-            else:
-                name = f"Unknown-{class_id}"
-            class_distribution.append({"id": int(class_id), "name": name, "count": count})
-        class_distribution.sort(key=lambda x: x["count"], reverse=True)
-        raw_stats["class_distribution"] = class_distribution
-
-        command_distribution = []
-        for cmd_id, count in raw_stats.get("command_distribution", {}).items():
-            cmd_idx = int(cmd_id)
-            if cmd_idx < len(commands):
-                name = commands[cmd_idx]
-            else:
-                name = f"Unknown-{cmd_id}"
-            command_distribution.append({"id": cmd_idx, "name": name, "count": count})
-        command_distribution.sort(key=lambda x: x["count"], reverse=True)
-        raw_stats["command_distribution"] = command_distribution
-
-        return raw_stats
-
-    def merge_projects(self, project_ids: list[int], new_name: str, new_description: str | None = None) -> int:
-        """Merge multiple projects into a new one with unified classes."""
-        source_projects = []
-        for pid in project_ids:
-            p = self.get_project(pid)
-            if p:
-                source_projects.append(p)
-
-        if not source_projects:
+    def merge_projects(
+        self, project_ids: list[int], new_name: str, new_description: str | None = None
+    ) -> int:
+        sources = [p for pid in project_ids if (p := self.get_project(pid)) is not None]
+        if not sources:
             raise ValueError("No valid source projects found")
 
-        # 1. Union of all classes and commands
-        merged_classes = []
-        for p in source_projects:
-            for c in p.classes:
-                if c not in merged_classes:
-                    merged_classes.append(c)
+        merged_classes = list(dict.fromkeys(c for p in sources for c in p.classes))
+        merged_commands = list(dict.fromkeys(cmd for p in sources for cmd in p.commands))
+        merged_modes = list(dict.fromkeys(m for p in sources for m in p.modes))
+        merged_lanes = list(dict.fromkeys(lt for p in sources for lt in p.lane_types))
+        merged_polys = list(dict.fromkeys(pc for p in sources for pc in p.polygon_classes))
 
-        merged_commands = []
-        for p in source_projects:
-            for cmd in p.commands:
-                if cmd not in merged_commands:
-                    merged_commands.append(cmd)
-
-        # 2. Create the new project
-        new_project_id = self.create_project(new_name, new_description, merged_classes, merged_commands)
-
-        # 3. For each project, map old IDs to new IDs and copy samples
-        for p in source_projects:
-            class_map = {old_idx: merged_classes.index(cname) for old_idx, cname in enumerate(p.classes)}
-            command_map = {old_idx: merged_commands.index(cname) for old_idx, cname in enumerate(p.commands)}
-
-            # Get all samples for this project
-            samples = self.sample_repo.get_all_samples(limit=1000000, project_id=p.id)
-
-            for s in samples:
-                # To avoid filename collision in the new project, we could prefix it
-                # but since image_name is PRIMARY KEY, we must ensure uniqueness.
-                # If merging projects with same filenames, we'll prefix with project_id.
-                new_filename = f"merged_{p.id}_{s.filename}"
+        new_id = self.create_project(
+            new_name,
+            new_description,
+            classes=merged_classes,
+            commands=merged_commands,
+            modes=merged_modes,
+            lane_types=merged_lanes,
+            polygon_classes=merged_polys,
+        )
+        for src in sources:
+            class_map = {i: merged_classes.index(c) for i, c in enumerate(src.classes)}
+            cmd_map = {i: merged_commands.index(c) for i, c in enumerate(src.commands)}
+            for sample in self.sample_repo.get_all_samples(limit=1_000_000, project_id=src.id):
                 self.sample_repo.copy_sample_to_project(
-                    s.filename, new_filename, new_project_id, class_map, command_map
+                    sample.filename,
+                    f"merged_{src.id}_{sample.filename}",
+                    new_id,
+                    class_map,
+                    cmd_map,
                 )
-
-        return new_project_id
+        return new_id

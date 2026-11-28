@@ -6,6 +6,7 @@ from app.core.config import Config
 from app.core.storage.storage_provider import MinioStorageProvider
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sample_repository import SampleRepository
+from app.services.hindsight_odometry import CAMERA_PRESETS
 from app.services.upload_service import UploadService
 
 router = APIRouter(prefix="/api/v1/upload", tags=["upload"])
@@ -67,3 +68,38 @@ async def upload_export(
 ):
     """Import previously exported ZIP with labels."""
     return await service.upload_export_zip(file, project_id)
+
+
+@router.get("/camera-presets")
+def list_camera_presets():
+    """Return available pinhole calibration presets for 3D hindsight trajectory projection."""
+    return list(CAMERA_PRESETS.values())
+
+
+@router.post("/driving-log")
+async def upload_driving_log(
+    project_id: int = Form(...),
+    video: UploadFile = File(...),
+    telemetry: UploadFile | None = File(None),
+    sample_rate: int = Form(5),
+    camera_preset: str = Form("automotive_1x"),
+    cam_height_m: float | None = Form(None),
+    hfov_deg: float | None = Form(None),
+    pitch_deg: float | None = Form(None),
+    default_speed_mps: float = Form(5.0),
+    min_horizon_s: float = Form(2.0),
+    service: UploadService = Depends(get_upload_service),
+):
+    """Ingest dashcam video (+ optional CSV/JSONL telemetry) and auto-label 3D+2D hindsight plans."""
+    return await service.upload_driving_log(
+        video=video,
+        project_id=project_id,
+        telemetry=telemetry,
+        sample_rate=sample_rate,
+        camera_preset=camera_preset,
+        cam_height_m=cam_height_m,
+        hfov_deg=hfov_deg,
+        pitch_deg=pitch_deg,
+        default_speed_mps=default_speed_mps,
+        min_horizon_s=min_horizon_s,
+    )

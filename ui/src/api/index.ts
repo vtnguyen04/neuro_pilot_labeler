@@ -1,4 +1,16 @@
-import { BBox, Project, Sample, Version, Waypoint } from '../types';
+import {
+  AnalyticsData,
+  AssistDraft,
+  AssistModelInfo,
+  ExportFormatInfo,
+  LabelState,
+  Project,
+  ProjectMode,
+  ProjectPreset,
+  Sample,
+  Stats,
+  Version,
+} from '../types';
 
 const BASE_URL = '/api/v1';
 
@@ -10,27 +22,50 @@ async function fetchJSON<T>(endpoint: string, options: RequestInit = {}): Promis
       ...options.headers,
     },
   });
-  if (!response.ok) throw new Error(`API Error: ${response.statusText}`);
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const err = await response.json();
+      if (err?.detail) detail = String(err.detail);
+    } catch {
+      // ignore non-json errors
+    }
+    throw new Error(detail);
+  }
   return response.json();
+}
+
+export interface ListSamplesParams {
+  limit?: number;
+  offset?: number;
+  is_labeled?: boolean;
+  split?: string;
+  project_id?: number;
+  class_id?: number;
+  command?: number;
+  has_control_points?: boolean;
+  has_lanes?: boolean;
+  has_polygons?: boolean;
+  weather?: string;
+  time_of_day?: string;
+  search?: string;
 }
 
 export const API = {
   labels: {
-    list: (params: { limit?: number; offset?: number; is_labeled?: boolean; split?: string; project_id?: number; class_id?: number; command?: number; has_control_points?: boolean }) => {
+    getPresets: () => fetchJSON<ProjectPreset[]>('/labels/presets'),
+    list: (params: ListSamplesParams) => {
       const query = new URLSearchParams();
-      if (params.limit) query.append('limit', params.limit.toString());
-      if (params.offset) query.append('offset', params.offset.toString());
-      if (params.is_labeled !== undefined) query.append('is_labeled', params.is_labeled.toString());
-      if (params.split) query.append('split', params.split);
-      if (params.project_id) query.append('project_id', params.project_id.toString());
-      if (params.class_id !== undefined) query.append('class_id', params.class_id.toString());
-      if (params.command !== undefined) query.append('command', params.command.toString());
-      if (params.has_control_points !== undefined) query.append('has_control_points', params.has_control_points.toString());
+      Object.entries(params).forEach(([key, val]) => {
+        if (val !== undefined && val !== null && val !== '') {
+          query.append(key, String(val));
+        }
+      });
       return fetchJSON<Sample[]>(`/labels/?${query.toString()}`);
     },
     getStats: (projectId?: number) => {
       const query = projectId ? `?project_id=${projectId}` : '';
-      return fetchJSON<{ raw: number; train: number; val: number; test: number; labeled: number; total: number }>(`/labels/stats${query}`);
+      return fetchJSON<Stats>(`/labels/stats${query}`);
     },
     uploadData: (projectId: number, files: FileList) => {
       const formData = new FormData();
@@ -40,64 +75,150 @@ export const API = {
       return fetchJSON(`/labels/projects/${projectId}/upload`, { method: 'POST', body: formData });
     },
     getProjects: () => fetchJSON<Project[]>('/labels/projects'),
-    createProject: (name: string, description: string = "New Dataset Project", classes: string[] = []) =>
+    getProject: (projectId: number) => fetchJSON<Project>(`/labels/projects/${projectId}`),
+    createProject: (payload: {
+      name: string;
+      description?: string;
+      preset?: string;
+      modes?: ProjectMode[];
+      classes?: string[];
+      commands?: string[];
+    }) =>
       fetchJSON<number>('/labels/projects', {
         method: 'POST',
-        body: JSON.stringify({ name, description, classes })
+        body: JSON.stringify(payload),
       }),
-    deleteProject: (projectId: number) => fetchJSON(`/labels/projects/${projectId}`, { method: 'DELETE' }),
+    updateProjectConfig: (
+      projectId: number,
+      payload: {
+        modes?: ProjectMode[];
+        classes?: string[];
+        commands?: string[];
+        lane_types?: string[];
+        polygon_classes?: string[];
+      }
+    ) =>
+      fetchJSON<Project>(`/labels/projects/${projectId}/config`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    deleteProject: (projectId: number) =>
+      fetchJSON(`/labels/projects/${projectId}`, { method: 'DELETE' }),
     mergeProjects: (projectIds: number[], newName: string, description?: string) =>
-      fetchJSON<{ status: string, new_project_id: number }>('/labels/projects/merge', {
+      fetchJSON<{ status: string; new_project_id: number }>('/labels/projects/merge', {
         method: 'POST',
-        body: JSON.stringify({ project_ids: projectIds, new_name: newName, description })
+        body: JSON.stringify({ project_ids: projectIds, new_name: newName, description }),
       }),
     getClasses: (projectId: number) => fetchJSON<string[]>(`/labels/projects/${projectId}/classes`),
-    getCommands: (projectId: number) => fetchJSON<string[]>(`/labels/projects/${projectId}/commands`),
-    deleteClass: (projectId: number, classIndex: number) => fetchJSON(`/labels/projects/${projectId}/classes/${classIndex}`, { method: 'DELETE' }),
-    updateClasses: (projectId: number, classes: string[]) => fetchJSON(`/labels/projects/${projectId}/classes`, { method: 'POST', body: JSON.stringify(classes) }),
-    updateCommands: (projectId: number, commands: string[]) => fetchJSON(`/labels/projects/${projectId}/commands`, { method: 'POST', body: JSON.stringify(commands) }),
+    getCommands: (projectId: number) =>
+      fetchJSON<string[]>(`/labels/projects/${projectId}/commands`),
+    deleteClass: (projectId: number, classIndex: number) =>
+      fetchJSON(`/labels/projects/${projectId}/classes/${classIndex}`, { method: 'DELETE' }),
+    updateClasses: (projectId: number, classes: string[]) =>
+      fetchJSON(`/labels/projects/${projectId}/classes`, {
+        method: 'POST',
+        body: JSON.stringify(classes),
+      }),
+    updateCommands: (projectId: number, commands: string[]) =>
+      fetchJSON(`/labels/projects/${projectId}/commands`, {
+        method: 'POST',
+        body: JSON.stringify(commands),
+      }),
     getAnalytics: (projectId: number) =>
+      fetchJSON<AnalyticsData>(`/labels/projects/${projectId}/analytics`),
+    resampleProjectTrajectories: (
+      projectId: number,
+      numWaypoints: number,
+      fitHandles = true,
+      numHandles = 4,
+      anchorStart = false,
+      anchorX = 0.5,
+      anchorY = 0.78
+    ) =>
       fetchJSON<{
-        class_distribution: { id: number, name: string, count: number }[],
-        command_distribution: { id: number, name: string, count: number }[],
-        total_samples: number,
-        labeled_samples: number,
-        total_bboxes: number,
-        total_waypoints: number,
-        samples_with_waypoints: number
-      }>(`/labels/projects/${projectId}/analytics`),
+        status: string;
+        updated: number;
+        skipped: number;
+        num_waypoints: number;
+        max_deviation_norm: number;
+      }>(`/labels/projects/${projectId}/resample-trajectories`, {
+        method: 'POST',
+        body: JSON.stringify({
+          num_waypoints: numWaypoints,
+          fit_handles: fitHandles,
+          num_handles: numHandles,
+          anchor_start: anchorStart,
+          anchor_x: anchorX,
+          anchor_y: anchorY,
+        }),
+      }),
 
+    getExportFormats: () => fetchJSON<ExportFormatInfo[]>('/versions/formats'),
     getVersions: (projectId: number) => fetchJSON<Version[]>(`/versions/?project_id=${projectId}`),
-    publish: (projectId: number, name: string, train: number, val: number, test: number, resizeWidth?: number, resizeHeight?: number) =>
+    publish: (payload: {
+      project_id: number;
+      name: string;
+      description?: string;
+      train_ratio: number;
+      val_ratio: number;
+      test_ratio: number;
+      resize_width?: number;
+      resize_height?: number;
+      export_format: string;
+    }) =>
       fetchJSON('/versions/', {
         method: 'POST',
-        body: JSON.stringify({ project_id: projectId, name, train_ratio: train, val_ratio: val, test_ratio: test, resize_width: resizeWidth, resize_height: resizeHeight }),
+        body: JSON.stringify(payload),
       }),
     deleteVersion: (versionId: number) => fetchJSON(`/versions/${versionId}`, { method: 'DELETE' }),
     downloadVersion: (versionId: number) => `${BASE_URL}/versions/${versionId}/download`,
 
-    get: (filename: string) => fetchJSON<Sample>(`/labels/${filename}`),
-    save: (filename: string, data: { bboxes: BBox[]; waypoints: Waypoint[]; command: number, control_points?: Waypoint[] }) =>
-      fetchJSON(`/labels/${filename}`, {
+    get: (filename: string) => fetchJSON<Sample>(`/labels/${encodeURIComponent(filename)}`),
+    save: (filename: string, data: LabelState) =>
+      fetchJSON(`/labels/${encodeURIComponent(filename)}`, {
         method: 'POST',
         body: JSON.stringify(data),
       }),
-    delete: (filename: string) =>
-      fetchJSON(`/labels/${filename}`, {
-        method: 'DELETE',
+    propagate: (filename: string, sourceFilename: string) =>
+      fetchJSON<LabelState & { status: string }>(`/labels/${encodeURIComponent(filename)}/propagate`, {
+        method: 'POST',
+        body: JSON.stringify({ source_filename: sourceFilename }),
       }),
-    deleteByFilter: (params: { is_labeled?: boolean; split?: string; project_id?: number; class_id?: number; command?: number; has_control_points?: boolean }) =>
-      fetchJSON('/labels/batch/delete-by-filter', {
+    delete: (filename: string) =>
+      fetchJSON(`/labels/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+    deleteBatch: (filenames: string[]) =>
+      fetchJSON('/labels/batch/delete', {
+        method: 'POST',
+        body: JSON.stringify({ filenames }),
+      }),
+    deleteByFilter: (params: ListSamplesParams) =>
+      fetchJSON<{ deleted_count?: number; message?: string }>('/labels/batch/delete-by-filter', {
         method: 'POST',
         body: JSON.stringify(params),
       }),
     reset: (filename: string) =>
-      fetchJSON(`/labels/${filename}/reset`, {
-        method: 'POST',
-      }),
+      fetchJSON(`/labels/${encodeURIComponent(filename)}/reset`, { method: 'POST' }),
     duplicate: (filename: string, newFilename: string) =>
-      fetchJSON(`/labels/${filename}/duplicate?new_filename=${newFilename}`, {
+      fetchJSON(
+        `/labels/${encodeURIComponent(filename)}/duplicate?new_filename=${encodeURIComponent(newFilename)}`,
+        { method: 'POST' }
+      ),
+  },
+  assist: {
+    listModels: () => fetchJSON<AssistModelInfo[]>('/assist/models'),
+    predict: (
+      filename: string,
+      models: string[],
+      confThres: number = 0.45,
+      includeDepthOverlay: boolean = false
+    ) =>
+      fetchJSON<AssistDraft>(`/assist/predict/${encodeURIComponent(filename)}`, {
         method: 'POST',
+        body: JSON.stringify({
+          models,
+          conf_thres: confThres,
+          include_depth_overlay: includeDepthOverlay,
+        }),
       }),
-  }
+  },
 };

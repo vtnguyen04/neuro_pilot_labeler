@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .core.config import Config
-from .routers import label_router, upload_router, version_router
+from .routers import assist_router, label_router, upload_router, version_router
 
 app = FastAPI(title=Config.PROJECT_NAME)
 
@@ -22,6 +22,7 @@ app.add_middleware(
 app.include_router(label_router.router)
 app.include_router(version_router.router)
 app.include_router(upload_router.router)
+app.include_router(assist_router.router)
 
 # UI Configuration
 ui_dist = Path(__file__).resolve().parent.parent / "ui" / "dist"

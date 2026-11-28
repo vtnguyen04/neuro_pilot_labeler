@@ -1,13 +1,60 @@
+"""Dataset version publishing service powered by plugin ExporterRegistry."""
+
+from __future__ import annotations
+
+import io
 import random
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
+
+from PIL import Image
 
 from ...core.config import Config
-from ...domain.interfaces.repository import IProjectRepository, ISampleRepository
-from ...domain.interfaces.storage import IStorageProvider
-from ...utils.yolo_utils import save_yolo_label
-from ..interfaces.repository import IVersionRepository
+from ...exporters import EXPORTER_REGISTRY, ExportContext
+from ..interfaces.repository import IProjectRepository, ISampleRepository, IVersionRepository
+from ..models.presets import DEFAULT_DRIVING_CLASSES
+from ..models.project import Project
+from ..models.sample import Sample
+
+
+def _stratified_split(
+    samples: list[Sample],
+    num_classes: int,
+    train_ratio: float,
+    val_ratio: float,
+    test_ratio: float,
+) -> dict[str, list[Sample]]:
+    groups: dict[int, list[Sample]] = {i: [] for i in range(max(num_classes, 1))}
+    for sample in samples:
+        cat = sample.label_data.bboxes[0].category if sample.label_data.bboxes else 0
+        groups[cat if 0 <= cat < len(groups) else 0].append(sample)
+
+    splits: dict[str, list[Sample]] = {"train": [], "val": [], "test": []}
+    for bucket in groups.values():
+        random.shuffle(bucket)
+        n = len(bucket)
+        if n == 0:
+            continue
+        n_train = int(round(n * train_ratio))
+        n_val = int(round(n * val_ratio))
+        if n_train + n_val > n:
+            if n_val > 0:
+                n_val = n - n_train
+            else:
+                n_train = n
+        if test_ratio <= 0:
+            n_test = 0
+            if n_train + n_val < n:
+                n_train = n - n_val
+        else:
+            n_test = n - n_train - n_val
+
+        splits["train"].extend(bucket[:n_train])
+        splits["val"].extend(bucket[n_train : n_train + n_val])
+        splits["test"].extend(bucket[n_train + n_val : n_train + n_val + n_test])
+    return splits
 
 
 class VersionService:
@@ -16,37 +63,74 @@ class VersionService:
         version_repo: IVersionRepository,
         sample_repo: ISampleRepository,
         project_repo: IProjectRepository,
-        storage: IStorageProvider,
-    ):
+        storage: Any,
+    ) -> None:
         self.version_repo = version_repo
         self.sample_repo = sample_repo
         self.project_repo = project_repo
         self.storage = storage
 
-    def list_versions(self, project_id: int | None = None):
+    @staticmethod
+    def list_formats() -> list[dict[str, str]]:
+        return EXPORTER_REGISTRY.describe_all()
+
+    def list_versions(self, project_id: int | None = None) -> list[dict[str, Any]]:
         return self.version_repo.list_versions(project_id)
 
-    def delete_version(self, version_id: int):
+    def delete_version(self, version_id: int) -> dict[str, str]:
         version = self.version_repo.get_version(version_id)
         if not version:
             raise ValueError("Version not found")
-
-        path_str = version.get("path")
-        if path_str:
-            export_path = Path(path_str)
-            if export_path.exists() and export_path.is_dir() and len(path_str) > 5:
-                try:
-                    shutil.rmtree(export_path)
-                except Exception as e:
-                    print(f"Warning: Failed to delete physical directory {export_path}: {e}")
-            else:
-                print(
-                    f"Info: Skipping directory deletion for version {version_id}, "
-                    f"path {path_str} is invalid or non-existent"
-                )
-
+        path_str = version.get("path") or ""
+        export_path = Path(path_str)
+        if len(path_str) > 5 and export_path.exists() and export_path.is_dir():
+            shutil.rmtree(export_path, ignore_errors=True)
         self.version_repo.delete_version(version_id)
         return {"status": "deleted"}
+
+    def _export_image(
+        self,
+        sample: Sample,
+        dest_img: Path,
+        resize_w: int | None,
+        resize_h: int | None,
+    ) -> tuple[int, int] | None:
+        img_path = sample.image_path
+        raw_bytes: bytes | None = None
+        src_path: Path | None = None
+
+        if img_path and (img_path.startswith("minio://") or not Path(img_path).exists()):
+            resolved = self.storage.resolve_file_path(sample.filename, img_path)
+            if isinstance(resolved, bytes):
+                raw_bytes = resolved
+            elif isinstance(resolved, Path):
+                src_path = resolved
+            else:
+                return None
+        elif img_path:
+            src_path = Path(img_path)
+
+        if raw_bytes is not None:
+            img = Image.open(io.BytesIO(raw_bytes))
+            if resize_w and resize_h:
+                img = img.resize((resize_w, resize_h), Image.Resampling.LANCZOS)
+            img.save(dest_img, quality=95)
+            return img.size
+
+        if src_path is None or not src_path.exists():
+            return None
+
+        if resize_w and resize_h:
+            img = Image.open(src_path).resize((resize_w, resize_h), Image.Resampling.LANCZOS)
+            img.save(dest_img, quality=95)
+            return img.size
+
+        shutil.copy2(src_path, dest_img)
+        try:
+            with Image.open(dest_img) as img:
+                return img.size
+        except Exception:
+            return (0, 0)
 
     def publish_version(
         self,
@@ -58,202 +142,67 @@ class VersionService:
         test_ratio: float = 0.1,
         resize_width: int | None = None,
         resize_height: int | None = None,
-    ):
-        all_samples = self.sample_repo.get_all_samples(limit=1000000, is_labeled=True, project_id=project_id)
+        export_format: str = "yolo_e2e",
+    ) -> dict[str, Any]:
+        all_samples = self.sample_repo.get_all_samples(
+            limit=1_000_000, is_labeled=True, project_id=project_id
+        )
         if not all_samples:
             raise ValueError("No labeled samples found for this project")
 
-        classes = self.project_repo.get_project(project_id).classes if self.project_repo.get_project(project_id) else []
-        if not classes:
-            classes = [
-                "Stop",
-                "Obstacle",
-                "Pedestrian",
-                "Car",
-                "Priority",
-                "Crosswalk",
-                "Oneway",
-                "Stop-Line",
-                "Parking",
-                "Highway-Entry",
-                "Roundabout",
-                "Highway-Exit",
-                "Traffic-Light",
-                "No-Entry",
-            ]
+        project = self.project_repo.get_project(project_id) or Project(name=f"project_{project_id}")
+        classes = project.classes or list(DEFAULT_DRIVING_CLASSES)
 
+        exporter = EXPORTER_REGISTRY.create(export_format)
         version_dir = Config.EXPORT_DIR / f"project_{project_id}" / name
         version_dir.mkdir(parents=True, exist_ok=True)
+        exporter.prepare_dirs(version_dir)
 
-        for split in ["train", "val", "test"]:
-            (version_dir / split / "images").mkdir(parents=True, exist_ok=True)
-            (version_dir / split / "labels").mkdir(parents=True, exist_ok=True)
+        splits = _stratified_split(all_samples, len(classes), train_ratio, val_ratio, test_ratio)
+        ctx = ExportContext(version_dir=version_dir, project=project, classes=classes, splits=splits)
 
-        class_groups = {i: [] for i in range(len(classes))}
-        for s in all_samples:
-            label_data = s.label_data
-            primary_cat = 0
-            if label_data.bboxes:
-                primary_cat = label_data.bboxes[0].category
+        try:
+            version_id = self.version_repo.create_version(
+                name, description, project_id, str(version_dir), export_format
+            )
+        except TypeError:
+            version_id = self.version_repo.create_version(name, description, project_id, str(version_dir))
 
-            if primary_cat < len(classes):
-                class_groups[primary_cat].append(s)
-            else:
-                class_groups[0].append(s)
+        tasks = [(split, s) for split, items in splits.items() for s in items]
 
-        train_samples, val_samples, test_samples = [], [], []
-
-        for cat_id, samples in class_groups.items():
-            random.shuffle(samples)
-            n = len(samples)
-            if n == 0:
-                continue
-
-            n_train = int(round(n * train_ratio))
-            n_val = int(round(n * val_ratio))
-
-            if n_train + n_val > n:
-                if n_val > 0:
-                    n_val = n - n_train
-                else:
-                    n_train = n
-
-            if test_ratio <= 0:
-                n_test = 0
-                if n_train + n_val < n:
-                    n_train = n - n_val
-            else:
-                n_test = n - n_train - n_val
-
-            train_samples.extend(samples[:n_train])
-            val_samples.extend(samples[n_train : n_train + n_val])
-            test_samples.extend(samples[n_train + n_val : n_train + n_val + n_test])
-
-        version_id = self.version_repo.create_version(name, description, project_id, str(version_dir))
-
-        tasks = []
-        for split, samples in [("train", train_samples), ("val", val_samples), ("test", test_samples)]:
-            for s in samples:
-                tasks.append((split, s))
-
-        def process_item(item):
-            import io
-
-            from PIL import Image
-
-            split, s = item
-            filename = s.filename
-            label_data = s.label_data
-
-            img_path = s.image_path
-            dest_img = version_dir / split / "images" / filename
-
-            data_bytes = None
-            # Check if we need to fetch from storage provider
-            if img_path and (img_path.startswith("minio://") or not Path(img_path).exists()):
-                try:
-                    # In DDD we use resolve_file_path to get bytes or path
-                    resolved = self.storage.resolve_file_path(filename, img_path)
-                    if isinstance(resolved, bytes):
-                        data_bytes = resolved
-                    elif isinstance(resolved, Path):
-                        src_img = resolved
-                    else:
-                        return None
-                except Exception as e:
-                    print(f"Error resolving {img_path}: {e}")
-                    return None
-            else:
-                src_img = Path(img_path)
-
-            # Handle Copy or Resize
-            if data_bytes:
-                try:
-                    img = Image.open(io.BytesIO(data_bytes))
-                    if resize_width and resize_height:
-                        img = img.resize((resize_width, resize_height), Image.Resampling.LANCZOS)
-                    img.save(dest_img, quality=95)
-                except Exception as e:
-                    print(f"Error processing image bytes {filename}: {e}")
-                    return None
-            else:
-                if src_img.exists():
-                    if resize_width is None and resize_height is None:
-                        try:
-                            shutil.copy2(src_img, dest_img)
-                        except Exception as e:
-                            print(f"Error copying image {filename}: {e}")
-                            return None
-                    else:
-                        try:
-                            img = Image.open(src_img)
-                            img = img.resize((resize_width, resize_height), Image.Resampling.LANCZOS)
-                            img.save(dest_img, quality=95)
-                        except Exception as e:
-                            print(f"Error resizing image file {filename}: {e}")
-                            return None
-                else:
-                    print(f"Warning: Image not found for {filename}, skipping...")
-                    return None
-
-            cat_list = []
-            bboxes_list = []
-            kpts_list = []
-
-            for bbox in label_data.bboxes:
-                cat_list.append(bbox.category)
-                bboxes_list.append([bbox.cx, bbox.cy, bbox.w, bbox.h])
-                kpts_list.append([])
-
-            if label_data.waypoints:
-                flat_wps = []
-                for wp in label_data.waypoints:
-                    flat_wps.extend([wp.x, wp.y])
-
-                if len(flat_wps) >= 2:
-                    kpts_list.append(flat_wps)
-                    bboxes_list.append([0.5, 0.5, 0.1, 0.1])
-                    cat_list.append(98)
-
-            txt_name = Path(filename).with_suffix(".txt").name
-            txt_path = version_dir / split / "labels" / txt_name
-            save_yolo_label(txt_path, cat_list, bboxes_list, kpts_list, label_data.command)
-
-            self.version_repo.add_item_to_version(version_id, filename, label_data.to_json_str(), split)
+        def _process(item: tuple[str, Sample]) -> bool:
+            split, sample = item
+            dest_img = version_dir / split / "images" / sample.filename
+            size = self._export_image(sample, dest_img, resize_width, resize_height)
+            if size is None:
+                return False
+            exporter.write_sample_label(ctx, split, sample, size)
+            self.version_repo.add_item_to_version(
+                version_id, sample.filename, sample.label_data.to_json_str(), split
+            )
             return True
 
-        total_count = 0
-        with ThreadPoolExecutor(max_workers=10) as executor:
-            results = list(executor.map(process_item, tasks))
-            total_count = sum(1 for r in results if r)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            total_count = sum(1 for ok in pool.map(_process, tasks) if ok)
 
-        yaml_content = {"path": str(version_dir.absolute()), "nc": len(classes), "names": classes}
-        if train_samples:
-            yaml_content["train"] = "train/images"
-        if val_samples:
-            yaml_content["val"] = "val/images"
-        if test_samples:
-            yaml_content["test"] = "test/images"
-
-        with open(version_dir / "data.yaml", "w") as f:
-            import yaml
-
-            yaml.dump(yaml_content, f)
-
+        meta = exporter.finalize(ctx)
         self.version_repo.update_sample_count(version_id, total_count)
+        return {
+            "status": "published",
+            "version_id": version_id,
+            "path": str(version_dir),
+            "export_format": export_format,
+            "sample_count": total_count,
+            **meta,
+        }
 
-        return {"status": "published", "version_id": version_id, "path": str(version_dir), "sample_count": total_count}
-
-    def create_zip(self, version_id: int):
+    def create_zip(self, version_id: int) -> str:
         version = self.version_repo.get_version(version_id)
         if not version:
             raise ValueError("Version not found")
-
         version_dir = Path(version["path"])
-        zip_path = version_dir.parent / f"{version['name']}.zip"
-
         if not version_dir.exists():
             raise FileNotFoundError(f"Version directory {version_dir} not found")
-
+        zip_path = version_dir.parent / f"{version['name']}.zip"
         shutil.make_archive(str(version_dir), "zip", version_dir)
         return str(zip_path)
