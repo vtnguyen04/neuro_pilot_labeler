@@ -4,9 +4,28 @@ import { FlywheelMode, FlywheelOverview } from '../../types';
 
 export const FLYWHEEL_THRESHOLDS = {
   ERROR: 0.35,
+  HIGH_ERROR: 0.55,
+  CRITICAL_ERROR: 0.65,
   UNCERTAINTY: 0.45,
   CORRECTION: 0.05,
 } as const;
+
+export const ERROR_SEVERITY_OPTIONS = [
+  { value: FLYWHEEL_THRESHOLDS.ERROR, label: 'All Errors (≥ 0.35)', key: 'all' as const },
+  { value: FLYWHEEL_THRESHOLDS.HIGH_ERROR, label: 'High (≥ 0.55)', key: 'high' as const },
+  { value: FLYWHEEL_THRESHOLDS.CRITICAL_ERROR, label: 'Critical Only (≥ 0.65)', key: 'critical' as const },
+];
+
+export const ERROR_FLAG_OPTIONS = [
+  { value: '', label: 'All Error Types' },
+  { value: 'class_mismatch', label: 'Wrong Class' },
+  { value: 'unlabeled_obj', label: 'Missing Box' },
+  { value: 'missed_box', label: 'Missed GT Box' },
+  { value: 'traj_drift', label: 'Path Drift' },
+  { value: 'missing_traj', label: 'No Trajectory' },
+] as const;
+
+const VALID_ERROR_FLAG_SET = new Set<string>(ERROR_FLAG_OPTIONS.map((o) => o.value).filter(Boolean));
 
 export type FlywheelPool = '' | 'error' | 'uncertainty' | 'correction' | 'dagger' | 'gold_val' | 'pseudo';
 export type FlywheelSort = 'name' | 'error' | 'uncertainty' | 'priority' | 'correction';
@@ -104,10 +123,21 @@ export function parseFlywheelSort(raw: string | null): FlywheelSort {
   return raw && SORT_SET.has(raw) ? (raw as FlywheelSort) : 'name';
 }
 
+export function parseMinError(raw: string | null): number | null {
+  if (!raw) return null;
+  const v = parseFloat(raw);
+  return Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
+}
+
+export function parseErrorFlag(raw: string | null): string {
+  return raw && VALID_ERROR_FLAG_SET.has(raw) ? raw : '';
+}
+
 export function buildFlywheelStudioUrl(
   projectId: number,
   mode: FlywheelMode,
-  filename?: string
+  filename?: string,
+  opts?: { minError?: number | null; errorFlag?: string }
 ): string {
   const q = new URLSearchParams();
   q.set('status', 'all');
@@ -115,6 +145,12 @@ export function buildFlywheelStudioUrl(
   if (filename) q.set('file', filename);
   if (POOL_SET.has(mode)) q.set('pool', mode);
   if (SORT_SET.has(mode)) q.set('sort_by', mode);
+  if (mode === 'error' && opts?.minError && opts.minError > FLYWHEEL_THRESHOLDS.ERROR) {
+    q.set('min_error', opts.minError.toFixed(2));
+  }
+  if (opts?.errorFlag && VALID_ERROR_FLAG_SET.has(opts.errorFlag)) {
+    q.set('error_flag', opts.errorFlag);
+  }
   return `/annotate/${projectId}?${q.toString()}`;
 }
 

@@ -1,6 +1,13 @@
-import { ArrowUpRight, Cpu, Lock, Play, Sparkles, Square } from 'lucide-react';
+import { ArrowUpRight, Cpu, Filter, Lock, Play, Sparkles, Square, X } from 'lucide-react';
 import React from 'react';
-import { FlywheelOverview } from '../../types';
+import { FlywheelMode, FlywheelOverview } from '../../types';
+import {
+  ERROR_FLAG_OPTIONS,
+  ERROR_SEVERITY_OPTIONS,
+  FLYWHEEL_QUEUE_TABS,
+  FLYWHEEL_THRESHOLDS,
+  getOverviewTabCount,
+} from './flywheelConfig';
 
 interface FlywheelHeaderProps {
   overview: FlywheelOverview | null;
@@ -51,7 +58,7 @@ export const FlywheelHeader: React.FC<FlywheelHeaderProps> = ({
           type="text"
           value={ckptPath}
           onChange={(e) => onChangeCkptPath(e.target.value)}
-          placeholder="Checkpoint: pilot_mhp_v2.pt"
+          placeholder="Checkpoint override (default: active)"
           className="studio-input py-1.5 px-2.5 w-64 text-[13px] font-mono"
         />
         <select
@@ -108,6 +115,7 @@ interface FlywheelControlsBarProps {
   unlabeledCount: number;
   busyAction: boolean;
   canOpenQueue: boolean;
+  openQueueLabel?: string;
   onChangeGoldCount: (v: number) => void;
   onChangePseudoConf: (v: number) => void;
   onChangePseudoMaxUnc: (v: number) => void;
@@ -123,6 +131,7 @@ export const FlywheelControlsBar: React.FC<FlywheelControlsBarProps> = ({
   unlabeledCount,
   busyAction,
   canOpenQueue,
+  openQueueLabel,
   onChangeGoldCount,
   onChangePseudoConf,
   onChangePseudoMaxUnc,
@@ -200,8 +209,145 @@ export const FlywheelControlsBar: React.FC<FlywheelControlsBarProps> = ({
       onClick={onOpenQueue}
       className="btn-primary py-1.5"
     >
-      Open Queue in Studio
+      {openQueueLabel || 'Open Queue in Studio'}
       <ArrowUpRight className="w-4 h-4" />
     </button>
+  </section>
+);
+
+interface FlywheelErrorFilterBarProps {
+  overview: FlywheelOverview | null;
+  minError: number;
+  errorFlag: string;
+  matchingCount: number | null;
+  onChangeMinError: (v: number) => void;
+  onChangeErrorFlag: (v: string) => void;
+  onReset: () => void;
+}
+
+export const FlywheelErrorFilterBar: React.FC<FlywheelErrorFilterBarProps> = ({
+  overview,
+  minError,
+  errorFlag,
+  matchingCount,
+  onChangeMinError,
+  onChangeErrorFlag,
+  onReset,
+}) => {
+  const isFiltered = minError > FLYWHEEL_THRESHOLDS.ERROR || errorFlag !== '';
+  const sevCount = (key: 'all' | 'high' | 'critical'): number | null => {
+    if (!overview) return null;
+    if (key === 'all') return overview.suspected_errors;
+    if (key === 'high') return overview.high_errors ?? null;
+    return overview.critical_errors ?? null;
+  };
+  return (
+    <div className="studio-card px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[13px]">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <span className="inline-flex items-center gap-1.5 text-zinc-300 font-medium">
+          <Filter className="w-3.5 h-3.5 text-rose-400" />
+          Error Triage:
+        </span>
+        <div className="flex items-center bg-[#0a0b0d] p-0.5 rounded-lg border border-white/[0.09]">
+          {ERROR_SEVERITY_OPTIONS.map((opt) => {
+            const active = Math.abs(minError - opt.value) < 0.001;
+            const cnt = sevCount(opt.key);
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => onChangeMinError(opt.value)}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-500/40'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+                {cnt !== null ? ` (${cnt.toLocaleString()})` : ''}
+              </button>
+            );
+          })}
+        </div>
+        <select
+          value={errorFlag}
+          onChange={(e) => onChangeErrorFlag(e.target.value)}
+          aria-label="Filter by error type"
+          className="studio-input py-1 px-2.5 text-[13px]"
+        >
+          {ERROR_FLAG_OPTIONS.map((opt) => {
+            const cnt =
+              opt.value && overview?.error_flag_counts
+                ? overview.error_flag_counts[opt.value]
+                : undefined;
+            return (
+              <option key={opt.value || 'all'} value={opt.value}>
+                {opt.label}
+                {cnt !== undefined ? ` (${cnt.toLocaleString()})` : ''}
+              </option>
+            );
+          })}
+        </select>
+        {isFiltered && (
+          <button
+            type="button"
+            onClick={onReset}
+            className="px-2 py-1 rounded-lg text-blue-300 hover:bg-blue-500/15 flex items-center gap-1"
+          >
+            <X className="w-3.5 h-3.5" />
+            Reset
+          </button>
+        )}
+      </div>
+      {matchingCount !== null && (
+        <span className="font-mono num text-zinc-300">
+          {matchingCount.toLocaleString()} matching {matchingCount === 1 ? 'frame' : 'frames'}
+        </span>
+      )}
+    </div>
+  );
+};
+
+interface FlywheelTabsGridProps {
+  mode: FlywheelMode;
+  overview: FlywheelOverview | null;
+  clustersTotal?: number;
+  onSelectMode: (m: FlywheelMode) => void;
+}
+
+export const FlywheelTabsGrid: React.FC<FlywheelTabsGridProps> = ({
+  mode,
+  overview,
+  clustersTotal,
+  onSelectMode,
+}) => (
+  <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2.5">
+    {FLYWHEEL_QUEUE_TABS.map((t) => {
+      const active = mode === t.id;
+      const count =
+        t.id === 'similar' && clustersTotal !== undefined
+          ? clustersTotal
+          : getOverviewTabCount(overview, t.id);
+      return (
+        <button
+          key={t.id}
+          type="button"
+          onClick={() => onSelectMode(t.id)}
+          className={`p-3 rounded-xl border text-left transition-all ${
+            active
+              ? 'border-blue-500/60 bg-[#1b1e24] ring-1 ring-blue-500/30'
+              : 'border-white/[0.08] bg-[#14161a] hover:border-white/[0.16]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[13px] font-medium text-zinc-300 truncate">{t.label}</span>
+            <t.icon className="w-4 h-4 text-zinc-400 shrink-0" />
+          </div>
+          <div className="text-[20px] font-semibold font-mono num text-zinc-100 mt-1">
+            {count.toLocaleString()}
+          </div>
+        </button>
+      );
+    })}
   </section>
 );

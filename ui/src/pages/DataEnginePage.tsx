@@ -5,10 +5,18 @@ import {
   buildFlywheelStudioUrl,
   buildSimilarSliceStudioUrl,
   FLYWHEEL_QUEUE_TABS,
+  FLYWHEEL_THRESHOLDS,
   getOverviewTabCount,
+  parseErrorFlag,
   parseFlywheelMode,
+  parseMinError,
 } from '../components/flywheel/flywheelConfig';
-import { FlywheelControlsBar, FlywheelHeader } from '../components/flywheel/FlywheelControlsBar';
+import {
+  FlywheelControlsBar,
+  FlywheelErrorFilterBar,
+  FlywheelHeader,
+  FlywheelTabsGrid,
+} from '../components/flywheel/FlywheelControlsBar';
 import { FlywheelQueueCard } from '../components/flywheel/FlywheelQueueCard';
 import { SimilarClustersView } from '../components/flywheel/SimilarClustersView';
 import { SimilarSlicePanel } from '../components/flywheel/SimilarSlicePanel';
@@ -36,6 +44,13 @@ export const DataEnginePage: React.FC = () => {
   const [items, setItems] = useState<FlywheelItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingQueue, setLoadingQueue] = useState(false);
+  const [minError, setMinError] = useState<number>(
+    () => parseMinError(searchParams.get('min_error')) ?? FLYWHEEL_THRESHOLDS.ERROR
+  );
+  const [errorFlag, setErrorFlag] = useState<string>(() =>
+    parseErrorFlag(searchParams.get('error_flag'))
+  );
+  const [filteredCount, setFilteredCount] = useState<number | null>(null);
 
   const [clustersData, setClustersData] = useState<SimilarClustersResponse | null>(null);
   const [loadingClusters, setLoadingClusters] = useState(false);
@@ -55,15 +70,11 @@ export const DataEnginePage: React.FC = () => {
   const [similarResult, setSimilarResult] = useState<SimilarSearchResponse | null>(null);
   const [miningSimilar, setMiningSimilar] = useState(false);
   const [similarTopK, setSimilarTopK] = useState<number>(() => {
-    const raw = searchParams.get('top_k');
-    if (raw === null) return 0;
-    const parsed = parseInt(raw, 10);
+    const parsed = parseInt(searchParams.get('top_k') ?? '', 10);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   });
   const [similarMinSim, setSimilarMinSim] = useState<number>(() => {
-    const raw = searchParams.get('min_sim');
-    if (raw === null) return 0.8;
-    const parsed = parseFloat(raw);
+    const parsed = parseFloat(searchParams.get('min_sim') ?? '');
     return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0.8;
   });
 
@@ -80,17 +91,25 @@ export const DataEnginePage: React.FC = () => {
     async (offset = 0, append = false) => {
       if (!Number.isFinite(projectId) || mode === 'similar') return;
       setLoadingQueue(true);
+      const errOpts =
+        mode === 'error' ? { min_error: minError, error_flag: errorFlag || undefined } : undefined;
       try {
-        const list = await API.flywheel.queue(projectId, mode, PAGE_LIMIT, offset);
+        const [list, countRes] = await Promise.all([
+          API.flywheel.queue(projectId, mode, PAGE_LIMIT, offset, undefined, errOpts),
+          !append && mode === 'error'
+            ? API.flywheel.queueCount(projectId, mode, errOpts)
+            : Promise.resolve(null),
+        ]);
         setItems((prev) => (append ? [...prev, ...list] : list));
         setHasMore(list.length === PAGE_LIMIT);
+        if (countRes) setFilteredCount(countRes.count);
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Failed to load ranked queue', 'error');
       } finally {
         setLoadingQueue(false);
       }
     },
-    [projectId, mode, toast]
+    [projectId, mode, minError, errorFlag, toast]
   );
 
   const loadClusters = useCallback(
@@ -265,22 +284,24 @@ export const DataEnginePage: React.FC = () => {
       ? Math.min(100, Math.round((overview.scan_job.processed / overview.scan_job.total) * 100))
       : 0;
   const tabCount = (idKey: FlywheelMode): number => getOverviewTabCount(overview, idKey);
+  const activeTotal = mode === 'error' && filteredCount !== null ? filteredCount : tabCount(mode);
   const openStudio = (filename?: string) =>
-    navigate(buildFlywheelStudioUrl(projectId, mode, filename));
+    navigate(
+      buildFlywheelStudioUrl(
+        projectId,
+        mode,
+        filename,
+        mode === 'error' ? { minError, errorFlag } : undefined
+      )
+    );
 
   const handleOpenTopQueue = () => {
     if (mode === 'similar' && clustersData?.clusters[0]) {
       const top = clustersData.clusters[0];
-      navigate(
-        buildSimilarSliceStudioUrl(
-          projectId,
-          top.seed_filename,
-          0,
-          clusterSim,
-          top.seed_filename,
-          'similar'
-        )
+      const url = buildSimilarSliceStudioUrl(
+        projectId, top.seed_filename, 0, clusterSim, top.seed_filename, 'similar'
       );
+      navigate(url);
       return;
     }
     openStudio(items[0]?.filename);
@@ -301,33 +322,12 @@ export const DataEnginePage: React.FC = () => {
           onCancelScan={handleCancelScan}
         />
 
-        <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2.5">
-          {FLYWHEEL_QUEUE_TABS.map((t) => {
-            const active = mode === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setMode(t.id)}
-                className={`p-3 rounded-xl border text-left transition-all ${
-                  active
-                    ? 'border-blue-500/60 bg-[#1b1e24] ring-1 ring-blue-500/30'
-                    : 'border-white/[0.08] bg-[#14161a] hover:border-white/[0.16]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[13px] font-medium text-zinc-300 truncate">{t.label}</span>
-                  <t.icon className="w-4 h-4 text-zinc-400 shrink-0" />
-                </div>
-                <div className="text-[20px] font-semibold font-mono num text-zinc-100 mt-1">
-                  {t.id === 'similar' && clustersData
-                    ? clustersData.total_clusters.toLocaleString()
-                    : tabCount(t.id).toLocaleString()}
-                </div>
-              </button>
-            );
-          })}
-        </section>
+        <FlywheelTabsGrid
+          mode={mode}
+          overview={overview}
+          clustersTotal={clustersData?.total_clusters}
+          onSelectMode={setMode}
+        />
 
         <FlywheelControlsBar
           goldCount={goldCount}
@@ -336,6 +336,9 @@ export const DataEnginePage: React.FC = () => {
           unlabeledCount={overview?.unlabeled_samples ?? 0}
           busyAction={busyAction}
           canOpenQueue={mode === 'similar' ? Boolean(clustersData?.clusters.length) : items.length > 0}
+          openQueueLabel={
+            mode === 'error' ? `Open Queue in Studio (${activeTotal.toLocaleString()})` : undefined
+          }
           onChangeGoldCount={setGoldCount}
           onChangePseudoConf={setPseudoConf}
           onChangePseudoMaxUnc={setPseudoMaxUnc}
@@ -418,6 +421,20 @@ export const DataEnginePage: React.FC = () => {
           />
         ) : (
           <section className="space-y-3">
+            {mode === 'error' && (
+              <FlywheelErrorFilterBar
+                overview={overview}
+                minError={minError}
+                errorFlag={errorFlag}
+                matchingCount={filteredCount}
+                onChangeMinError={setMinError}
+                onChangeErrorFlag={setErrorFlag}
+                onReset={() => {
+                  setMinError(FLYWHEEL_THRESHOLDS.ERROR);
+                  setErrorFlag('');
+                }}
+              />
+            )}
             <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className="text-zinc-300 font-medium">
                 {FLYWHEEL_QUEUE_TABS.find((t) => t.id === mode)?.desc}
@@ -425,18 +442,17 @@ export const DataEnginePage: React.FC = () => {
               <span className="font-mono num text-zinc-400">
                 {loadingQueue
                   ? 'Loading...'
-                  : `Showing ${items.length} of ${tabCount(mode).toLocaleString()} frames`}
+                  : `Showing ${items.length} of ${activeTotal.toLocaleString()} frames`}
               </span>
             </div>
 
             {items.length === 0 && !loadingQueue ? (
               <div className="py-16 rounded-xl border border-dashed border-white/[0.1] bg-[#14161a]/40 text-center space-y-2 px-6">
                 <p className="text-[15px] font-medium text-zinc-200">
-                  No frames in this flywheel pool yet
+                  No frames match this flywheel filter
                 </p>
                 <p className="text-[13px] text-zinc-400">
-                  Click <strong>Run GPU Audit</strong> above to score errors, active uncertainty,
-                  and 256-D embeddings with <span className="font-mono">pilot_mhp_v2.pt</span>.
+                  Adjust the severity/type filter or click <strong>Run GPU Audit</strong> above.
                 </p>
               </div>
             ) : (

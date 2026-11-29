@@ -256,6 +256,8 @@ def list_labels(
     summary: bool = False,
     sort_by: str | None = None,
     pool: str | None = None,
+    min_error: float | None = Query(default=None, ge=0.0, le=1.0),
+    error_flag: str | None = None,
     service: SampleService = Depends(get_sample_service),
 ):
     return service.get_samples(
@@ -275,6 +277,8 @@ def list_labels(
         summary=summary,
         sort_by=sort_by,
         pool=pool,
+        min_error=min_error,
+        error_flag=error_flag,
     )
 
 

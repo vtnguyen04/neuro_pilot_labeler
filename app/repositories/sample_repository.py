@@ -141,6 +141,7 @@ class SampleRepository(BaseRepository, ISampleRepository):
         has_lanes: bool | None = None, has_polygons: bool | None = None,
         weather: str | None = None, time_of_day: str | None = None, search: str | None = None,
         sort_by: str | None = None, pool: str | None = None,
+        min_error: float | None = None, error_flag: str | None = None,
     ) -> list[dict[str, Any]]:
         """Lightweight queue query skipping heavy JSON blobs, with optional flywheel sort/pool."""
         use_fw = bool(pool) or sort_by in {"error", "uncertainty", "priority", "correction"}
@@ -164,9 +165,16 @@ class SampleRepository(BaseRepository, ISampleRepository):
                 .replace("is_labeled", "samples.is_labeled")
                 for c in clauses
             ]
-            pool_sql = build_flywheel_pool_clause(pool, sample_alias="samples", fw_alias="f")
+            pool_sql, pool_params = build_flywheel_pool_clause(
+                pool,
+                sample_alias="samples",
+                fw_alias="f",
+                min_error=min_error,
+                error_flag=error_flag,
+            )
             if pool_sql:
                 clauses.append(pool_sql)
+                params.extend(pool_params)
             order_sql = build_flywheel_order_clause(sort_by, sample_alias="samples", fw_alias="f")
             query = (
                 "SELECT samples.image_name AS filename, samples.is_labeled, samples.updated_at "
@@ -232,6 +240,10 @@ class SampleRepository(BaseRepository, ISampleRepository):
     def delete_sample(self, filename: str) -> None:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM samples WHERE image_name = ?", (filename,))
+            try:
+                conn.execute("DELETE FROM sample_flywheel WHERE image_name = ?", (filename,))
+            except sqlite3.OperationalError:
+                pass
             conn.commit()
 
     def find_matching_filenames(

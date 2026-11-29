@@ -11,8 +11,10 @@ import {
 } from '../components/canvas/geometry';
 import { FilmstripBar } from '../components/studio/FilmstripBar';
 import {
+  parseErrorFlag,
   parseFlywheelPool,
   parseFlywheelSort,
+  parseMinError,
 } from '../components/flywheel/flywheelConfig';
 import { InspectorPanel } from '../components/studio/InspectorPanel';
 import { ModeDock } from '../components/studio/ModeDock';
@@ -83,12 +85,22 @@ export const AnnotatePage: React.FC = () => {
   const initialFile = initialFileRef.current;
   const cameFromFlywheel = searchParams.get('from') === 'flywheel';
   const backPoolParam = searchParams.get('pool');
+  const backMinErrorParam = searchParams.get('min_error');
+  const backErrorFlagParam = searchParams.get('error_flag');
   const returnModeParam = searchParams.get('return_mode');
   const similarSeed = searchParams.get('similar');
   const rawTopK = searchParams.get('top_k');
   const parsedTopK = rawTopK !== null ? parseInt(rawTopK, 10) : 0;
   const similarTopK = Number.isFinite(parsedTopK) && parsedTopK >= 0 ? parsedTopK : 0;
   const similarMinSim = Math.max(0, Math.min(1, parseFloat(searchParams.get('min_sim') || '0') || 0));
+  const backFlywheelQuery = (() => {
+    const q = new URLSearchParams();
+    if (backPoolParam) q.set('mode', backPoolParam);
+    if (backMinErrorParam) q.set('min_error', backMinErrorParam);
+    if (backErrorFlagParam) q.set('error_flag', backErrorFlagParam);
+    const s = q.toString();
+    return s ? `?${s}` : '';
+  })();
   const backPath = cameFromFlywheel
     ? returnModeParam
       ? `/flywheel/${projectId}?mode=${encodeURIComponent(returnModeParam)}`
@@ -96,7 +108,7 @@ export const AnnotatePage: React.FC = () => {
         ? `/flywheel/${projectId}?similar=${encodeURIComponent(similarSeed)}&top_k=${similarTopK}${
             similarMinSim > 0 ? `&min_sim=${similarMinSim.toFixed(2)}` : ''
           }`
-        : `/flywheel/${projectId}${backPoolParam ? `?mode=${encodeURIComponent(backPoolParam)}` : ''}`
+        : `/flywheel/${projectId}${backFlywheelQuery}`
     : `/dataset/${projectId}`;
 
   const [project, setProject] = useState<Project | null>(null);
@@ -117,6 +129,8 @@ export const AnnotatePage: React.FC = () => {
     const traj = searchParams.get('has_traj');
     const sortBy = parseFlywheelSort(searchParams.get('sort_by'));
     const pool = parseFlywheelPool(searchParams.get('pool'));
+    const minError = parseMinError(searchParams.get('min_error'));
+    const errorFlag = parseErrorFlag(searchParams.get('error_flag'));
     return {
       status:
         st === 'labeled' || st === 'unlabeled' || st === 'all'
@@ -129,6 +143,8 @@ export const AnnotatePage: React.FC = () => {
       hasTrajectory: traj === 'true' ? true : traj === 'false' ? false : null,
       sortBy,
       pool,
+      minError,
+      errorFlag,
     };
   });
 
@@ -324,6 +340,8 @@ export const AnnotatePage: React.FC = () => {
           summary: true,
           sort_by: filters.sortBy !== 'name' ? filters.sortBy : undefined,
           pool: filters.pool || undefined,
+          min_error: filters.minError ?? undefined,
+          error_flag: filters.errorFlag || undefined,
         },
         ac.signal
       )
@@ -1193,6 +1211,8 @@ export const AnnotatePage: React.FC = () => {
                       hasTrajectory: null,
                       sortBy: 'name',
                       pool: '',
+                      minError: null,
+                      errorFlag: '',
                     })
                   }
                   className="btn-secondary"

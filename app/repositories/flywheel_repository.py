@@ -8,26 +8,53 @@ from typing import Any
 from .base_repository import BaseRepository
 
 ERROR_SCORE_THRESHOLD = 0.35
+HIGH_ERROR_THRESHOLD = 0.55
+CRITICAL_ERROR_THRESHOLD = 0.65
 UNCERTAINTY_SCORE_THRESHOLD = 0.45
 CORRECTION_DELTA_THRESHOLD = 0.05
+VALID_ERROR_FLAGS: frozenset[str] = frozenset(
+    {"class_mismatch", "unlabeled_obj", "missed_box", "traj_drift", "missing_traj",
+     "mhp_entropy", "mode_split", "uncertain_det", "temporal_jitter"}
+)
 
 
 def build_flywheel_pool_clause(
-    pool: str | None, sample_alias: str = "samples", fw_alias: str = "f"
-) -> str | None:
-    """Single source of truth for Data Engine pool SQL predicates."""
+    pool: str | None,
+    sample_alias: str = "samples",
+    fw_alias: str = "f",
+    *,
+    min_error: float | None = None,
+    error_flag: str | None = None,
+) -> tuple[str | None, list[Any]]:
+    """Single source of truth for Data Engine pool SQL predicates + bound params."""
     if not pool:
-        return None
-    mapping = {
-        "error": f"{sample_alias}.is_labeled = 1 AND {fw_alias}.error_score >= {ERROR_SCORE_THRESHOLD}",
-        "uncertainty": f"{fw_alias}.uncertainty_score >= {UNCERTAINTY_SCORE_THRESHOLD}",
-        "priority": f"{fw_alias}.image_name IS NOT NULL",
-        "correction": f"{fw_alias}.correction_delta >= {CORRECTION_DELTA_THRESHOLD}",
-        "dagger": f"{fw_alias}.is_dagger = 1",
-        "gold_val": f"{fw_alias}.is_gold_val = 1",
-        "pseudo": f"{fw_alias}.is_pseudo = 1",
-    }
-    return mapping.get(pool)
+        return None, []
+    parts: list[str] = []
+    params: list[Any] = []
+    if pool == "error":
+        thresh = (
+            max(0.0, min(1.0, float(min_error)))
+            if min_error is not None
+            else ERROR_SCORE_THRESHOLD
+        )
+        parts.append(f"{sample_alias}.is_labeled = 1 AND {fw_alias}.error_score >= ?")
+        params.append(thresh)
+    else:
+        static = {
+            "uncertainty": f"{fw_alias}.uncertainty_score >= {UNCERTAINTY_SCORE_THRESHOLD}",
+            "priority": f"{fw_alias}.image_name IS NOT NULL",
+            "correction": f"{fw_alias}.correction_delta >= {CORRECTION_DELTA_THRESHOLD}",
+            "dagger": f"{fw_alias}.is_dagger = 1",
+            "gold_val": f"{fw_alias}.is_gold_val = 1",
+            "pseudo": f"{fw_alias}.is_pseudo = 1",
+        }.get(pool)
+        if not static:
+            return None, []
+        parts.append(static)
+    if error_flag and error_flag in VALID_ERROR_FLAGS:
+        parts.append(f"{fw_alias}.error_flags LIKE ?")
+        params.append(f'%"{error_flag}%')
+    return " AND ".join(parts), params
 
 
 def build_flywheel_order_clause(
@@ -76,22 +103,13 @@ class FlywheelRepository(BaseRepository):
                 )
                 """
             )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_fw_proj_err "
-                "ON sample_flywheel(project_id, error_score DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_fw_proj_unc "
-                "ON sample_flywheel(project_id, uncertainty_score DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_fw_proj_pri "
-                "ON sample_flywheel(project_id, priority_score DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_fw_proj_flags "
-                "ON sample_flywheel(project_id, is_dagger, is_gold_val, is_pseudo)"
-            )
+            for idx_name, cols in (
+                ("idx_fw_proj_err", "project_id, error_score DESC"),
+                ("idx_fw_proj_unc", "project_id, uncertainty_score DESC"),
+                ("idx_fw_proj_pri", "project_id, priority_score DESC"),
+                ("idx_fw_proj_flags", "project_id, is_dagger, is_gold_val, is_pseudo"),
+            ):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {idx_name} ON sample_flywheel({cols})")
             conn.commit()
 
     def upsert_scan_batch(self, rows: list[dict[str, Any]]) -> None:
@@ -191,15 +209,26 @@ class FlywheelRepository(BaseRepository):
                 """,
                 (project_id,),
             ).fetchone()
-            err_pred = build_flywheel_pool_clause("error", "s", "f")
-            unc_pred = build_flywheel_pool_clause("uncertainty", "s", "f")
-            cor_pred = build_flywheel_pool_clause("correction", "s", "f")
+            err_pred, err_params = build_flywheel_pool_clause("error", "s", "f")
+            unc_pred, _ = build_flywheel_pool_clause("uncertainty", "s", "f")
+            cor_pred, _ = build_flywheel_pool_clause("correction", "s", "f")
+            flag_keys = ("class_mismatch", "unlabeled_obj", "missed_box", "traj_drift", "missing_traj")
+            flag_cols = ", ".join(
+                f"COALESCE(SUM(CASE WHEN {err_pred} AND f.error_flags LIKE '%\"{k}%' "
+                f"THEN 1 ELSE 0 END), 0) AS flag_{k}"
+                for k in flag_keys
+            )
+            hi_cond = f"s.is_labeled = 1 AND f.error_score >= {HIGH_ERROR_THRESHOLD}"
+            cr_cond = f"s.is_labeled = 1 AND f.error_score >= {CRITICAL_ERROR_THRESHOLD}"
             fw_agg = conn.execute(
                 f"""
                 SELECT
                     COUNT(*) AS scanned,
                     COALESCE(SUM(CASE WHEN f.embedding IS NOT NULL THEN 1 ELSE 0 END), 0) AS embedded,
                     COALESCE(SUM(CASE WHEN {err_pred} THEN 1 ELSE 0 END), 0) AS suspected_errors,
+                    COALESCE(SUM(CASE WHEN {hi_cond} THEN 1 ELSE 0 END), 0) AS high_errors,
+                    COALESCE(SUM(CASE WHEN {cr_cond} THEN 1 ELSE 0 END), 0) AS critical_errors,
+                    {flag_cols},
                     COALESCE(SUM(CASE WHEN {unc_pred} THEN 1 ELSE 0 END), 0) AS high_uncertainty,
                     COALESCE(SUM(CASE WHEN {cor_pred} THEN 1 ELSE 0 END), 0) AS corrected_count,
                     COALESCE(SUM(CASE WHEN f.is_dagger = 1 THEN 1 ELSE 0 END), 0) AS dagger_count,
@@ -214,7 +243,7 @@ class FlywheelRepository(BaseRepository):
                 JOIN samples s ON s.image_name = f.image_name AND s.project_id = f.project_id
                 WHERE f.project_id = ?
                 """,
-                (project_id,),
+                [*err_params, *(err_params * len(flag_keys)), project_id],
             ).fetchone()
             return {
                 "project_id": project_id,
@@ -224,6 +253,9 @@ class FlywheelRepository(BaseRepository):
                 "scanned_samples": int(fw_agg["scanned"] or 0),
                 "embedded_samples": int(fw_agg["embedded"] or 0),
                 "suspected_errors": int(fw_agg["suspected_errors"] or 0),
+                "high_errors": int(fw_agg["high_errors"] or 0),
+                "critical_errors": int(fw_agg["critical_errors"] or 0),
+                "error_flag_counts": {k: int(fw_agg[f"flag_{k}"] or 0) for k in flag_keys},
                 "high_uncertainty": int(fw_agg["high_uncertainty"] or 0),
                 "corrected_count": int(fw_agg["corrected_count"] or 0),
                 "dagger_count": int(fw_agg["dagger_count"] or 0),
@@ -236,14 +268,40 @@ class FlywheelRepository(BaseRepository):
                 "last_scanned_at": fw_agg["last_scanned_at"],
             }
 
+    def count_ranked_queue(
+        self,
+        project_id: int,
+        mode: str = "error",
+        *,
+        min_error: float | None = None,
+        error_flag: str | None = None,
+    ) -> int:
+        pool_sql, pool_params = build_flywheel_pool_clause(
+            mode, sample_alias="s", fw_alias="f", min_error=min_error, error_flag=error_flag
+        )
+        where_extra = f"AND {pool_sql}" if pool_sql else ""
+        sql = (
+            f"SELECT COUNT(*) FROM samples s "
+            f"LEFT JOIN sample_flywheel f ON f.image_name = s.image_name "
+            f"WHERE s.project_id = ? {where_extra}"
+        )
+        with self._get_connection() as conn:
+            row = conn.execute(sql, [project_id, *pool_params]).fetchone()
+            return int(row[0] or 0)
+
     def list_ranked_queue(
         self,
         project_id: int,
         mode: str = "error",
         limit: int = 60,
         offset: int = 0,
+        *,
+        min_error: float | None = None,
+        error_flag: str | None = None,
     ) -> list[dict[str, Any]]:
-        pool_sql = build_flywheel_pool_clause(mode, sample_alias="s", fw_alias="f")
+        pool_sql, pool_params = build_flywheel_pool_clause(
+            mode, sample_alias="s", fw_alias="f", min_error=min_error, error_flag=error_flag
+        )
         where_extra = f"AND {pool_sql}" if pool_sql else ""
         order_col = build_flywheel_order_clause(mode, sample_alias="s", fw_alias="f")
 
@@ -269,7 +327,7 @@ class FlywheelRepository(BaseRepository):
             LIMIT ? OFFSET ?
         """
         with self._get_connection() as conn:
-            rows = conn.execute(sql, (project_id, limit, offset)).fetchall()
+            rows = conn.execute(sql, [project_id, *pool_params, limit, offset]).fetchall()
             out = []
             for row in rows:
                 item = self._row_to_dict(row)

@@ -23,6 +23,7 @@ from app.repositories.version_repository import VersionRepository
 from app.services.flywheel_metrics import (
     compute_correction_delta,
     compute_label_error_score,
+    compute_trajectory_curve_dist,
     compute_uncertainty_score,
     cosine_top_k,
     mhp_logits_to_entropy,
@@ -48,7 +49,31 @@ def test_flywheel_metrics_error_uncertainty_correction_and_cosine():
     err_bad, meta_bad, flags_bad = compute_label_error_score(gt, bad_pred_boxes, bad_pred_wps, True)
     assert err_bad > 0.6
     assert meta_bad["class_mismatch"] == 1
+    assert meta_bad["traj_curve_dist"] is not None and meta_bad["traj_curve_dist"] > 0.05
     assert any("traj_drift" in f for f in flags_bad)
+
+    # 1b. Length-only difference on exact same lane must NOT trigger false alarm,
+    #     while reversed path and truncated stub MUST trigger high error.
+    same_lane_short = [{"x": 0.5, "y": 0.9}, {"x": 0.5, "y": 0.65}]
+    err_len, meta_len, flags_len = compute_label_error_score(
+        {"bboxes": [], "waypoints": gt["waypoints"]}, [], same_lane_short, True
+    )
+    assert meta_len["traj_curve_dist"] < 0.015
+    assert err_len < 0.25
+    assert not any("traj_drift" in f for f in flags_len)
+
+    reversed_wps = [{"x": 0.5, "y": 0.5}, {"x": 0.5, "y": 0.9}]
+    assert compute_trajectory_curve_dist(gt["waypoints"], reversed_wps) > 0.15
+    err_rev, _, flags_rev = compute_label_error_score(
+        {"bboxes": [], "waypoints": gt["waypoints"]}, [], reversed_wps, True
+    )
+    assert err_rev >= 0.95 and any("traj_drift" in f for f in flags_rev)
+
+    stub_wps = [{"x": 0.5, "y": 0.9}, {"x": 0.5, "y": 0.85}]
+    err_stub, _, flags_stub = compute_label_error_score(
+        {"bboxes": [], "waypoints": gt["waypoints"]}, [], stub_wps, True
+    )
+    assert err_stub >= 0.65 and any("traj_drift" in f for f in flags_stub)
 
     # 2. Active learning uncertainty: uniform MHP logits -> entropy ~ 1.0, sharp -> ~ 0.0
     assert mhp_logits_to_entropy(np.zeros(5)) == 1.0
@@ -226,13 +251,56 @@ def test_flywheel_gold_val_lock_weighted_export_and_pseudo_label(tmp_path: Path,
     assert manifest["gold_val_locked"] == 3
     assert manifest["dagger_count"] == 1
 
-    # API smoke check for overview & sample flags
+    # API smoke check for overview, severity/flag triage filters & 1:1 Studio parity
+    fw_repo.upsert_scan_batch(
+        [
+            {
+                "image_name": "f_003.jpg",
+                "project_id": pid,
+                "model_tag": "mock_v2.pt",
+                "error_score": 0.48,
+                "uncertainty_score": 0.15,
+                "priority_score": 0.48,
+                "error_flags": '["class_mismatch:1"]',
+                "pred_summary": "{}",
+                "embedding": None,
+            },
+        ]
+    )
     client = TestClient(app)
     ov = client.get(f"/api/v1/flywheel/{pid}/overview")
     assert ov.status_code == 200
-    assert ov.json()["gold_val_count"] == 3
-    assert ov.json()["dagger_count"] == 1
-    assert ov.json()["pseudo_count"] == 1
+    ov_j = ov.json()
+    assert ov_j["gold_val_count"] == 3
+    assert ov_j["dagger_count"] == 1
+    assert ov_j["pseudo_count"] == 1
+    assert ov_j["suspected_errors"] == 2
+    assert ov_j["critical_errors"] == 1
+    assert ov_j["error_flag_counts"]["class_mismatch"] == 1
+
+    # Critical filter (>= 0.65) returns only f_001.jpg across both flywheel & labels endpoints
+    crit_q = client.get(f"/api/v1/flywheel/{pid}/queue?mode=error&min_error=0.65").json()
+    crit_cnt = client.get(f"/api/v1/flywheel/{pid}/queue/count?mode=error&min_error=0.65").json()
+    crit_studio = client.get(
+        f"/api/v1/labels/?project_id={pid}&summary=true&pool=error&sort_by=error&min_error=0.65"
+    ).json()
+    assert [x["filename"] for x in crit_q] == ["f_001.jpg"]
+    assert crit_cnt["count"] == 1
+    assert [x["filename"] for x in crit_studio] == ["f_001.jpg"]
+
+    # Error-flag filter returns only class_mismatch frame (f_003.jpg) across both endpoints
+    cls_q = client.get(f"/api/v1/flywheel/{pid}/queue?mode=error&error_flag=class_mismatch").json()
+    cls_studio = client.get(
+        f"/api/v1/labels/?project_id={pid}&summary=true&pool=error&error_flag=class_mismatch"
+    ).json()
+    assert [x["filename"] for x in cls_q] == ["f_003.jpg"]
+    assert [x["filename"] for x in cls_studio] == ["f_003.jpg"]
+
+    # Disallowed/malicious error_flag is ignored safely
+    safe_q = client.get(
+        f"/api/v1/flywheel/{pid}/queue?mode=error&error_flag=bad';DROP TABLE samples;--"
+    )
+    assert safe_q.status_code == 200 and len(safe_q.json()) == 2
 
 
 def test_visual_clusters_detect_inconsistent_labels(tmp_path: Path, monkeypatch):

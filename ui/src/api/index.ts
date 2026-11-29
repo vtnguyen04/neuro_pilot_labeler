@@ -111,6 +111,8 @@ export interface ListSamplesParams {
   summary?: boolean;
   sort_by?: string;
   pool?: string;
+  min_error?: number;
+  error_flag?: string;
 }
 
 export const API = {
@@ -314,11 +316,40 @@ export const API = {
       }),
     cancelScan: (projectId: number) =>
       fetchJSON<FlywheelScanJob>(`/flywheel/${projectId}/scan/cancel`, { method: 'POST' }),
-    queue: (projectId: number, mode: FlywheelMode, limit = 60, offset = 0, signal?: AbortSignal) =>
-      fetchJSON<FlywheelItem[]>(
-        `/flywheel/${projectId}/queue?mode=${encodeURIComponent(mode)}&limit=${limit}&offset=${offset}`,
-        { signal }
-      ),
+    queue: (
+      projectId: number,
+      mode: FlywheelMode,
+      limit = 60,
+      offset = 0,
+      signal?: AbortSignal,
+      opts?: { min_error?: number | null; error_flag?: string }
+    ) => {
+      const q = new URLSearchParams({
+        mode,
+        limit: String(limit),
+        offset: String(offset),
+      });
+      if (opts?.min_error !== undefined && opts.min_error !== null) {
+        q.set('min_error', String(opts.min_error));
+      }
+      if (opts?.error_flag) q.set('error_flag', opts.error_flag);
+      return fetchJSON<FlywheelItem[]>(`/flywheel/${projectId}/queue?${q.toString()}`, { signal });
+    },
+    queueCount: (
+      projectId: number,
+      mode: FlywheelMode,
+      opts?: { min_error?: number | null; error_flag?: string },
+      signal?: AbortSignal
+    ) => {
+      const q = new URLSearchParams({ mode });
+      if (opts?.min_error !== undefined && opts.min_error !== null) {
+        q.set('min_error', String(opts.min_error));
+      }
+      if (opts?.error_flag) q.set('error_flag', opts.error_flag);
+      return fetchJSON<{ count: number }>(`/flywheel/${projectId}/queue/count?${q.toString()}`, {
+        signal,
+      });
+    },
     similar: (
       projectId: number,
       filename: string,

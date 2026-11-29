@@ -34,6 +34,8 @@ class SampleService:
         summary: bool = False,
         sort_by: str | None = None,
         pool: str | None = None,
+        min_error: float | None = None,
+        error_flag: str | None = None,
     ) -> list[dict[str, Any]]:
         if summary and hasattr(self.sample_repo, "get_sample_summaries"):
             return self.sample_repo.get_sample_summaries(
@@ -52,6 +54,8 @@ class SampleService:
                 search,
                 sort_by=sort_by,
                 pool=pool,
+                min_error=min_error,
+                error_flag=error_flag,
             )
         samples = self.sample_repo.get_all_samples(
             limit,

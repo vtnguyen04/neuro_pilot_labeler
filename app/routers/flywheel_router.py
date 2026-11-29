@@ -107,9 +107,33 @@ def list_flywheel_queue(
     mode: str = Query(default="error"),
     limit: int = Query(default=60, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    min_error: float | None = Query(default=None, ge=0.0, le=1.0),
+    error_flag: str | None = Query(default=None),
     fw_repo: FlywheelRepository = Depends(get_flywheel_repo),
 ):
-    return fw_repo.list_ranked_queue(project_id, mode=mode, limit=limit, offset=offset)
+    return fw_repo.list_ranked_queue(
+        project_id,
+        mode=mode,
+        limit=limit,
+        offset=offset,
+        min_error=min_error,
+        error_flag=error_flag,
+    )
+
+
+@router.get("/{project_id}/queue/count")
+def count_flywheel_queue(
+    project_id: int,
+    mode: str = Query(default="error"),
+    min_error: float | None = Query(default=None, ge=0.0, le=1.0),
+    error_flag: str | None = Query(default=None),
+    fw_repo: FlywheelRepository = Depends(get_flywheel_repo),
+):
+    return {
+        "count": fw_repo.count_ranked_queue(
+            project_id, mode=mode, min_error=min_error, error_flag=error_flag
+        )
+    }
 
 
 @router.get("/{project_id}/clusters")

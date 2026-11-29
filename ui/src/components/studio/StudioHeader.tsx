@@ -17,7 +17,10 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ERROR_FLAG_OPTIONS,
+  ERROR_SEVERITY_OPTIONS,
   FLYWHEEL_QUEUE_TABS,
+  FLYWHEEL_THRESHOLDS,
   FlywheelPool,
   FlywheelSort,
   STUDIO_SORT_OPTIONS,
@@ -31,6 +34,8 @@ export interface StudioFilters {
   hasTrajectory: boolean | null;
   sortBy: FlywheelSort;
   pool: FlywheelPool;
+  minError: number | null;
+  errorFlag: string;
 }
 
 interface StudioHeaderProps {
@@ -125,7 +130,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
     (filters.command !== null ? 1 : 0) +
     (filters.hasTrajectory !== null ? 1 : 0) +
     (filters.sortBy !== 'name' ? 1 : 0) +
-    (filters.pool !== '' ? 1 : 0);
+    (filters.pool !== '' ? 1 : 0) +
+    (filters.minError !== null && filters.minError > FLYWHEEL_THRESHOLDS.ERROR ? 1 : 0) +
+    (filters.errorFlag !== '' ? 1 : 0);
 
   const hasOutOfRangeCmd =
     currentCommand < 0 || currentCommand >= commands.length;
@@ -225,6 +232,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                         hasTrajectory: null,
                         sortBy: 'name',
                         pool: '',
+                        minError: null,
+                        errorFlag: '',
                       })
                     }
                     className="text-[13px] text-blue-400 hover:text-blue-300 flex items-center gap-1"
@@ -342,6 +351,49 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
                     ))}
                   </select>
                 </div>
+
+                {filters.pool === 'error' && (
+                  <>
+                    <div className="space-y-1">
+                      <label className="text-[13px] text-zinc-400">Error Severity</label>
+                      <select
+                        value={String(filters.minError ?? FLYWHEEL_THRESHOLDS.ERROR)}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          onChangeFilters({
+                            ...filters,
+                            minError: v > FLYWHEEL_THRESHOLDS.ERROR ? v : null,
+                          });
+                          e.currentTarget.blur();
+                        }}
+                        className="studio-input w-full py-1.5 text-[13px]"
+                      >
+                        {ERROR_SEVERITY_OPTIONS.map((opt) => (
+                          <option key={opt.key} value={String(opt.value)}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[13px] text-zinc-400">Error Type</label>
+                      <select
+                        value={filters.errorFlag}
+                        onChange={(e) => {
+                          onChangeFilters({ ...filters, errorFlag: e.target.value });
+                          e.currentTarget.blur();
+                        }}
+                        className="studio-input w-full py-1.5 text-[13px]"
+                      >
+                        {ERROR_FLAG_OPTIONS.map((opt) => (
+                          <option key={opt.value || 'all'} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}

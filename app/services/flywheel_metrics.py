@@ -58,6 +58,33 @@ def compute_trajectory_ade(
     return float(np.linalg.norm(a - b, axis=1).mean())
 
 
+def compute_trajectory_curve_dist(
+    gt_wps: list[dict[str, Any]], pred_wps: list[dict[str, Any]]
+) -> float | None:
+    """Length-invariant lateral/directional curve distance between two trajectories.
+
+    Eliminates false alarms when GT and prediction trace the same lane at different
+    lookahead lengths, while preserving full sensitivity to lateral offset, wrong turns,
+    reversed paths, and severely truncated stub trajectories.
+    """
+    a = _resample_points(gt_wps, 33)
+    b = _resample_points(pred_wps, 33)
+    if a is None or b is None:
+        return None
+    if float(np.dot(a[-1] - a[0], b[-1] - b[0])) < 0.0:
+        return float(np.linalg.norm(a - b, axis=1).mean())
+    dists = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2)
+    d_ab = float(dists.min(axis=1).mean())
+    d_ba = float(dists.min(axis=0).mean())
+    d_min = min(d_ab, d_ba)
+    d_sym = 0.5 * (d_ab + d_ba)
+    la = float(np.linalg.norm(np.diff(a, axis=0), axis=1).sum())
+    lb = float(np.linalg.norm(np.diff(b, axis=0), axis=1).sum())
+    ratio = min(la, lb) / max(la, lb, 1e-6)
+    stub_pen = max(0.0, 0.45 - ratio) * 0.14
+    return 0.80 * d_min + 0.20 * d_sym + stub_pen
+
+
 def match_bboxes_metrics(
     gt_boxes: list[dict[str, Any]],
     pred_boxes: list[dict[str, Any]],
@@ -123,12 +150,13 @@ def compute_label_error_score(
     flags: list[str] = []
 
     ade = compute_trajectory_ade(gt_wps, pred_wps)
+    curve_dist = compute_trajectory_curve_dist(gt_wps, pred_wps)
     traj_err = 0.0
-    if ade is not None:
-        # 0.06 normalized ADE (~35px on 640px frame) saturates trajectory error score at 1.0
-        traj_err = min(1.0, ade / 0.065)
-        if ade >= 0.028:
-            flags.append(f"traj_drift:{ade:.3f}")
+    if curve_dist is not None:
+        # 0.055 normalized lateral curve drift (~35px on 640px frame) saturates traj_err at 1.0
+        traj_err = min(1.0, curve_dist / 0.055)
+        if curve_dist >= 0.024:
+            flags.append(f"traj_drift:{curve_dist:.3f}")
     elif pred_wps and not gt_wps:
         traj_err = 0.35
         flags.append("missing_traj")
@@ -142,7 +170,7 @@ def compute_label_error_score(
     if box_stats["class_mismatch"] > 0:
         flags.append(f"class_mismatch:{box_stats['class_mismatch']}")
 
-    has_traj_signal = ade is not None or bool(pred_wps and not gt_wps)
+    has_traj_signal = curve_dist is not None or bool(pred_wps and not gt_wps)
     has_box_signal = bool(gt_boxes or pred_boxes)
     if has_traj_signal and has_box_signal:
         score = 0.55 * traj_err + 0.45 * bbox_err
@@ -159,6 +187,7 @@ def compute_label_error_score(
 
     meta = {
         "traj_ade": round(ade, 5) if ade is not None else None,
+        "traj_curve_dist": round(curve_dist, 5) if curve_dist is not None else None,
         "bbox_f1": box_stats["f1"],
         "missed_boxes": box_stats["missed"],
         "extra_boxes": box_stats["extra_high_conf"],

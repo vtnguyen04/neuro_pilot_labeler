@@ -190,6 +190,9 @@ export interface FlywheelOverview {
   scanned_samples: number;
   embedded_samples: number;
   suspected_errors: number;
+  high_errors?: number;
+  critical_errors?: number;
+  error_flag_counts?: Record<string, number>;
   high_uncertainty: number;
   corrected_count: number;
   dagger_count: number;
